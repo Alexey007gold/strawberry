@@ -2270,7 +2270,7 @@ TEST_F(PlayerTest, MissingNextIsRemovedAndSkipped) {
   Playlist *playlist = ActivateNewFilePlaylist(u"A"_s);
   const QUrl third = playlist->item_at(2)->OriginalUrl();
   PlayRow(0);
-  const int undo_count = playlist->undo_stack()->count();
+  ASSERT_LT(0, playlist->undo_stack()->count());
   ASSERT_TRUE(DeleteFileAt(playlist, 1));
 
   player_->Next();
@@ -2279,7 +2279,7 @@ TEST_F(PlayerTest, MissingNextIsRemovedAndSkipped) {
   EXPECT_EQ(third, engine->media_url());
   EXPECT_EQ(EngineBase::State::Playing, engine->state());
   EXPECT_EQ(1, playlist->current_row());
-  EXPECT_EQ(undo_count, playlist->undo_stack()->count());
+  EXPECT_EQ(0, playlist->undo_stack()->count());
 
 }
 
@@ -2398,6 +2398,48 @@ TEST_F(PlayerTest, DoesNotPreloadMissingNextFile) {
 
   EXPECT_TRUE(engine->preloaded_urls.isEmpty());
   EXPECT_EQ(3, playlist->rowCount());
+
+}
+
+TEST_F(PlayerTest, AutoAdvanceOntoMissingLastItemsFinishesPlaylist) {
+
+  SharedPtr<TestEngine> engine = UseTestEngine();
+  Playlist *playlist = ActivateNewFilePlaylist(u"A"_s);
+  PlayRow(0);
+  engine->position_nanosec_ = 599'000'000'000LL;
+  player_->SaveBookmark();
+  ASSERT_EQ(599000, playlist->bookmark_position_ms());
+  ASSERT_TRUE(DeleteFileAt(playlist, 1));
+  ASSERT_TRUE(DeleteFileAt(playlist, 2));
+  QSignalSpy spy_finished(&*player_, &Player::PlaylistFinished);
+
+  TrackEnded();
+
+  EXPECT_EQ(1, playlist->rowCount());
+  EXPECT_EQ(EngineBase::State::Idle, engine->state());
+  EXPECT_FALSE(player_->GetCurrentItem());
+  EXPECT_EQ(1, spy_finished.count());
+  EXPECT_EQ(0, playlist->bookmark_row());
+  EXPECT_EQ(0, playlist->bookmark_position_ms());
+
+}
+
+TEST_F(PlayerTest, ManualNextOntoMissingLastItemsSavesBookmark) {
+
+  SharedPtr<TestEngine> engine = UseTestEngine();
+  Playlist *playlist = ActivateNewFilePlaylist(u"A"_s);
+  PlayRow(0);
+  engine->position_nanosec_ = 42'000'000'000LL;
+  ASSERT_TRUE(DeleteFileAt(playlist, 1));
+  ASSERT_TRUE(DeleteFileAt(playlist, 2));
+
+  player_->Next();
+
+  EXPECT_EQ(1, playlist->rowCount());
+  EXPECT_EQ(EngineBase::State::Idle, engine->state());
+  EXPECT_FALSE(player_->GetCurrentItem());
+  EXPECT_EQ(0, playlist->bookmark_row());
+  EXPECT_EQ(42000, playlist->bookmark_position_ms());
 
 }
 
