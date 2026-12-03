@@ -81,6 +81,9 @@ class PlaylistTabBar : public QTabBar {
   void PlaylistOrderChanged(const QList<int> &ids);
   void PlaylistFavorited(const int id, const bool favorite);
   void LastTabCloseRequested();
+  void RefreshRequested(const int id);
+  void FoldersRequested(const int id);
+  void PlayRequested(const int id);
 
  protected:
   void contextMenuEvent(QContextMenuEvent *e) override;
@@ -92,6 +95,8 @@ class PlaylistTabBar : public QTabBar {
   void dropEvent(QDropEvent *e) override;
   void timerEvent(QTimerEvent *e) override;
   bool event(QEvent *e) override;
+
+  virtual bool PlaylistHasFolders(const int id) const;
 
  private Q_SLOTS:
   void CurrentIndexChanged(const int index);
@@ -107,6 +112,8 @@ class PlaylistTabBar : public QTabBar {
   void PlaylistManagerInitialized();
   void TabMoved();
   void SaveSlot();
+  void RefreshSlot();
+  void FoldersSlot();
 
  private:
   SharedPtr<PlaylistManager> manager_;
@@ -116,6 +123,8 @@ class PlaylistTabBar : public QTabBar {
   QAction *action_star_;
   QAction *action_close_;
   QAction *action_rename_;
+  QAction *action_refresh_;
+  QAction *action_folders_;
   QAction *action_save_;
   QAction *action_new_;
 
