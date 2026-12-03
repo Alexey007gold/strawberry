@@ -111,6 +111,25 @@ constexpr int kEqBandFrequencies[] = { 60, 170, 310, 600, 1000, 3000, 6000, 1200
 // When within this many seconds of track end during gapless playback, ignore buffering messages
 constexpr int kIgnoreBufferingNearEndSeconds = 5;
 
+#ifdef Q_OS_MACOS
+constexpr gint64 kOutputBufferTimeUsec = 500000;
+
+void SetOutputBufferTime(GstElement *element) {
+  if (!g_object_class_find_property(G_OBJECT_GET_CLASS(element), "buffer-time")) return;
+  qLog(Debug) << "Setting output buffer time to" << kOutputBufferTimeUsec << "usec";
+  g_object_set(G_OBJECT(element), "buffer-time", kOutputBufferTimeUsec, nullptr);
+}
+#endif
+
+bool HasOutputVolume(GstElement *element) {
+  if (GST_IS_STREAM_VOLUME(element)) return true;
+#ifdef Q_OS_MACOS
+  return g_object_class_find_property(G_OBJECT_GET_CLASS(element), "volume") != nullptr;
+#else
+  return false;
+#endif
+}
+
 }  // namespace
 
 #ifdef __clang__
@@ -621,15 +640,20 @@ bool GstEnginePipeline::InitFromUrl(const QUrl &media_url, const QUrl &stream_ur
     SetupVolume(volume_sw_);
   }
 #else
-  if (volume_enabled_ && !volume_) {
-    if (output_ == QLatin1String(GstEngine::kAutoSink)) {
-      element_added_cb_id_ = CHECKED_GCONNECT(G_OBJECT(audiobin_), "deep-element-added", &ElementAddedCallback, this);
-      element_removed_cb_id_ = CHECKED_GCONNECT(G_OBJECT(audiobin_), "deep-element-removed", &ElementRemovedCallback, this);
-    }
-    else if (volume_sw_) {
-      qLog(Debug) << output_ << "does not have volume, using own volume.";
-      SetupVolume(volume_sw_);
-    }
+  const bool needs_volume = volume_enabled_ && !volume_;
+  const bool auto_sink = output_ == QLatin1String(GstEngine::kAutoSink);
+#  ifdef Q_OS_MACOS
+  const bool watch_auto_sink = auto_sink;
+#  else
+  const bool watch_auto_sink = auto_sink && needs_volume;
+#  endif
+  if (watch_auto_sink) {
+    element_added_cb_id_ = CHECKED_GCONNECT(G_OBJECT(audiobin_), "deep-element-added", &ElementAddedCallback, this);
+    element_removed_cb_id_ = CHECKED_GCONNECT(G_OBJECT(audiobin_), "deep-element-removed", &ElementRemovedCallback, this);
+  }
+  else if (needs_volume && !auto_sink && volume_sw_) {
+    qLog(Debug) << output_ << "does not have volume, using own volume.";
+    SetupVolume(volume_sw_);
   }
 #endif
 
@@ -668,6 +692,10 @@ bool GstEnginePipeline::InitAudioBin(QString &error) {
   if (!audiosink_) {
     return false;
   }
+
+#ifdef Q_OS_MACOS
+  SetOutputBufferTime(audiosink_);
+#endif
 
   if (device_.isValid()) {
     if (g_object_class_find_property(G_OBJECT_GET_CLASS(audiosink_), "device")) {
@@ -1197,8 +1225,14 @@ void GstEnginePipeline::ElementAddedCallback(GstBin *bin, GstBin *sub_bin, GstEl
   if (parent) gst_object_unref(parent);
   if (!parent_is_audiosink) return;
 
+#ifdef Q_OS_MACOS
+  SetOutputBufferTime(element);
+#endif
+
+  if (!instance->volume_enabled_) return;
+
   GstElement *volume = nullptr;
-  if (GST_IS_STREAM_VOLUME(element)) {
+  if (HasOutputVolume(element)) {
     qLog(Debug) << element_name << "has volume, enabling volume synchronization.";
     volume = element;
   }
@@ -3205,10 +3239,18 @@ void GstEnginePipeline::SetMute(const bool mute) {
 
   // Push to GStreamer outside the lock - g_object_set fires the notify::mute signal synchronously, which runs NotifyMuteCallback, which itself takes mutex_volume_.
   // Holding the lock here would deadlock when the notify is delivered on this thread.
-  // The element backing volume_ is normally a GstStreamVolume implementer (the "volume" element or a sink such as pulsesink/pipewinsink), which always has both "volume" and "mute" - the property check here only guards the unlikely case of a sink that exposes "volume" without "mute".
-  if (apply_to_element && volume && g_object_class_find_property(G_OBJECT_GET_CLASS(volume), "mute")) {
-    g_object_set(G_OBJECT(volume), "mute", static_cast<gboolean>(mute), nullptr);
+  GstElement *mute_element = apply_to_element && volume ? MuteElement(volume) : nullptr;
+  if (mute_element) {
+    g_object_set(G_OBJECT(mute_element), "mute", static_cast<gboolean>(mute), nullptr);
   }
+
+}
+
+GstElement *GstEnginePipeline::MuteElement(GstElement *volume) const {
+
+  if (g_object_class_find_property(G_OBJECT_GET_CLASS(volume), "mute")) return volume;
+  if (volume_sw_ && g_object_class_find_property(G_OBJECT_GET_CLASS(volume_sw_), "mute")) return volume_sw_;
+  return nullptr;
 
 }
 
@@ -3226,8 +3268,8 @@ void GstEnginePipeline::ReapplyMute() {
 
   // Unconditionally push the stored mute state to the element (SetMute would skip this when it considers the value unchanged, but the element itself may have been reset by an in-place sink renegotiation).
   // g_object_set is called outside the lock - it fires notify::mute synchronously, which runs NotifyMuteCallback (which takes mutex_volume_).
-  if (g_object_class_find_property(G_OBJECT_GET_CLASS(volume), "mute")) {
-    g_object_set(G_OBJECT(volume), "mute", static_cast<gboolean>(mute), nullptr);
+  if (GstElement *mute_element = MuteElement(volume)) {
+    g_object_set(G_OBJECT(mute_element), "mute", static_cast<gboolean>(mute), nullptr);
   }
 
 }

@@ -190,6 +190,7 @@ class GstEnginePipeline : public QObject {
   void SetupVolume(GstElement *element);
   void ReapplyVolume();
   void ReapplyMute();
+  GstElement *MuteElement(GstElement *volume) const;
   double PercentToInternalVolume(const uint volume_percent) const;
   uint InternalVolumeToPercent(const double volume_internal) const;
   // A pause for buffering doesn't replace the request to play after a seek, buffering can finish and leave the request to the seek before the pause is applied.
