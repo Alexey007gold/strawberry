@@ -3,6 +3,7 @@
 
 #include <QObject>
 #include <QImage>
+#include <QElapsedTimer>
 
 #include "includes/shared_ptr.h"
 #include "core/song.h"
@@ -26,7 +27,7 @@ class MacNowPlaying : public QObject {
   void MarkPaused();
   void PublishPlaybackState();
   void Seeked(const qint64 microseconds);
-  void Clear();
+  void MarkStopped();
 
  private:
   void RegisterCommands();
@@ -38,6 +39,8 @@ class MacNowPlaying : public QObject {
   Song song_;
   QImage cover_;
   bool playing_;
+  double last_elapsed_;
+  QElapsedTimer last_published_;
 };
 
 #endif

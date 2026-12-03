@@ -35,7 +35,7 @@ NSImage *ToNSImage(const QImage &image) {
 
 }
 
-MacNowPlaying::MacNowPlaying(SharedPtr<Player> player, QObject *parent) : QObject(parent), player_(player), playing_(false) {
+MacNowPlaying::MacNowPlaying(SharedPtr<Player> player, QObject *parent) : QObject(parent), player_(player), playing_(false), last_elapsed_(0.0) {
 
   RegisterCommands();
 
@@ -43,7 +43,7 @@ MacNowPlaying::MacNowPlaying(SharedPtr<Player> player, QObject *parent) : QObjec
   QObject::connect(&*player_, &Player::Resumed, this, &MacNowPlaying::MarkPlaying);
   QObject::connect(&*player_, &Player::Paused, this, &MacNowPlaying::MarkPaused);
   QObject::connect(&*player_, &Player::Seeked, this, &MacNowPlaying::Seeked);
-  QObject::connect(&*player_, &Player::Stopped, this, &MacNowPlaying::Clear);
+  QObject::connect(&*player_, &Player::Stopped, this, &MacNowPlaying::MarkStopped);
 
 }
 
@@ -211,14 +211,15 @@ void MacNowPlaying::PublishPlaybackStateAt(const double elapsed) {
 
   center.playbackState = playing ? MPNowPlayingPlaybackStatePlaying : MPNowPlayingPlaybackStatePaused;
 
+  last_elapsed_ = elapsed;
+  last_published_.restart();
+
 }
 
-void MacNowPlaying::Clear() {
+void MacNowPlaying::MarkStopped() {
 
+  const double elapsed = last_elapsed_ + (playing_ && last_published_.isValid() ? static_cast<double>(last_published_.elapsed()) / 1000.0 : 0.0);
   playing_ = false;
-
-  MPNowPlayingInfoCenter *center = [MPNowPlayingInfoCenter defaultCenter];
-  center.nowPlayingInfo = nil;
-  center.playbackState = MPNowPlayingPlaybackStateStopped;
+  PublishPlaybackStateAt(elapsed);
 
 }
