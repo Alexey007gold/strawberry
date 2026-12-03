@@ -58,11 +58,6 @@ bool IsAcceptedFile(const QFileInfo &info) {
   return Song::kAcceptedExtensions.contains(info.suffix(), Qt::CaseInsensitive);
 }
 
-bool OlderFirst(const FolderPlaylistMerge::FileEntry &a, const FolderPlaylistMerge::FileEntry &b) {
-  if (a.mtime != b.mtime) return a.mtime < b.mtime;
-  return a.url.toString() < b.url.toString();
-}
-
 }
 
 bool IsReachable(const QString &folder) {
@@ -95,7 +90,7 @@ QList<FolderPlaylistMerge::FileEntry> Scan(const QString &folder) {
     entries << entry;
   }
 
-  std::sort(entries.begin(), entries.end(), OlderFirst);
+  FolderPlaylistMerge::SortOlderFirst(entries);
   return entries;
 }
 

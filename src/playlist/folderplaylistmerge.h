@@ -29,6 +29,8 @@ struct Result {
   QList<QUrl> added;
 };
 
+void SortOlderFirst(QList<FileEntry> &entries);
+
 qsizetype InsertionIndex(const QList<qint64> &mtimes_in_order, const qint64 new_mtime);
 
 Result Merge(const QList<FileEntry> &existing_in_order, const QList<FileEntry> &scanned, const std::function<FileState(const QUrl&)> &state_of_unscanned);
