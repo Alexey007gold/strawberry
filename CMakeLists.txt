@@ -696,6 +696,7 @@ set(SOURCES
 
   src/playlist/playlist.cpp
   src/playlist/folderplaylistmerge.cpp
+  src/playlist/folderscanner.cpp
   src/playlist/playlistbackend.cpp
   src/playlist/playlistcontainer.cpp
   src/playlist/playlistdelegates.cpp
