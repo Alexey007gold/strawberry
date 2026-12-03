@@ -712,6 +712,7 @@ set(SOURCES
   src/playlist/playlistlistmodel.cpp
   src/playlist/playlistlistsortfiltermodel.cpp
   src/playlist/playlistlistview.cpp
+  src/playlist/playlistfoldersdialog.cpp
   src/playlist/playlistmanagerinterface.cpp
   src/playlist/playlistmanager.cpp
   src/playlist/playlistsaveoptionsdialog.cpp
@@ -1041,6 +1042,7 @@ set(HEADERS
   src/playlist/playlistlistmodel.h
   src/playlist/playlistlistview.h
   src/playlist/playlistlistsortfiltermodel.h
+  src/playlist/playlistfoldersdialog.h
   src/playlist/playlistmanagerinterface.h
   src/playlist/playlistmanager.h
   src/playlist/playlistsaveoptionsdialog.h

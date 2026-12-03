@@ -21,14 +21,23 @@
 
 #include "gtest_include.h"
 
+#include <QAction>
+#include <QApplication>
+#include <QContextMenuEvent>
 #include <QIcon>
+#include <QList>
+#include <QMenu>
 #include <QPixmap>
+#include <QPoint>
+#include <QSignalSpy>
 #include <QSize>
 #include <QString>
+#include <QTest>
 
 #include "core/settings.h"
 #include "constants/playlistsettings.h"
 #include "playlist/playlisttabbar.h"
+#include "widgets/renametablineedit.h"
 
 using namespace Qt::Literals::StringLiterals;
 
@@ -74,6 +83,52 @@ class CountingPlaylistTabBar : public PlaylistTabBar {
 
  private:
   mutable int tab_size_hints_ = 0;
+};
+
+class FolderPlaylistTabBar : public PlaylistTabBar {
+ public:
+  void set_playlists_with_folders(const QList<int> &ids) { playlists_with_folders_ = ids; }
+
+ protected:
+  bool PlaylistHasFolders(const int id) const override { return playlists_with_folders_.contains(id); }
+
+ private:
+  QList<int> playlists_with_folders_;
+};
+
+class PlaylistTabBarActionsTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    tab_bar_.InsertTab(1, 0, u"Playlist 1"_s, false);
+    tab_bar_.InsertTab(2, 1, u"Playlist 2"_s, false);
+    tab_bar_.InsertTab(3, 2, u"Playlist 3"_s, false);
+    tab_bar_.SetActions(&new_playlist_, &load_playlist_);
+    tab_bar_.setExpanding(false);
+    tab_bar_.resize(800, 40);
+    tab_bar_.show();
+  }
+
+  void TearDown() override {
+    for (QMenu *menu : tab_bar_.findChildren<QMenu*>()) {
+      menu->hide();
+    }
+  }
+
+  QPoint TabCenter(const int id) const { return tab_bar_.tabRect(tab_bar_.index_of(id)).center(); }
+
+  QAction *ContextMenuAction(const int id, const QString &text) {
+    QContextMenuEvent event(QContextMenuEvent::Mouse, TabCenter(id), tab_bar_.mapToGlobal(TabCenter(id)));
+    QApplication::sendEvent(&tab_bar_, &event);
+    const QList<QAction*> actions = tab_bar_.findChild<QMenu*>()->actions();
+    for (QAction *action : actions) {
+      if (action->text() == text) return action;
+    }
+    return nullptr;
+  }
+
+  FolderPlaylistTabBar tab_bar_;
+  QAction new_playlist_;
+  QAction load_playlist_;
 };
 
 QIcon MakeIcon(const Qt::GlobalColor color) {
@@ -148,6 +203,75 @@ TEST_F(PlaylistTabBarTest, ClosingCurrentTabSelectsTabLeftOfIt) {
 
   ASSERT_EQ(2, tab_bar_.count());
   EXPECT_EQ(2, CurrentId());
+
+}
+
+TEST_F(PlaylistTabBarActionsTest, DoubleClickTabEmitsPlayRequested) {
+
+  QSignalSpy play_spy(&tab_bar_, &PlaylistTabBar::PlayRequested);
+  QSignalSpy new_spy(&new_playlist_, &QAction::triggered);
+
+  QTest::mouseDClick(&tab_bar_, Qt::LeftButton, Qt::NoModifier, TabCenter(2));
+
+  ASSERT_EQ(1, play_spy.count());
+  EXPECT_EQ(2, play_spy.first().first().toInt());
+  EXPECT_EQ(0, new_spy.count());
+  EXPECT_FALSE(tab_bar_.findChild<RenameTabLineEdit*>()->isVisible());
+
+}
+
+TEST_F(PlaylistTabBarActionsTest, DoubleClickEmptyAreaCreatesPlaylist) {
+
+  QSignalSpy play_spy(&tab_bar_, &PlaylistTabBar::PlayRequested);
+  QSignalSpy new_spy(&new_playlist_, &QAction::triggered);
+
+  QTest::mouseDClick(&tab_bar_, Qt::LeftButton, Qt::NoModifier, QPoint(tab_bar_.width() - 5, tab_bar_.height() / 2));
+
+  EXPECT_EQ(1, new_spy.count());
+  EXPECT_EQ(0, play_spy.count());
+
+}
+
+TEST_F(PlaylistTabBarActionsTest, RefreshAndFoldersActionsDisabledWithoutFolders) {
+
+  tab_bar_.set_playlists_with_folders({1});
+
+  QAction *refresh = ContextMenuAction(2, u"Refresh"_s);
+  ASSERT_NE(nullptr, refresh);
+  EXPECT_FALSE(refresh->isEnabled());
+  QAction *folders = ContextMenuAction(2, u"Folders…"_s);
+  ASSERT_NE(nullptr, folders);
+  EXPECT_FALSE(folders->isEnabled());
+
+}
+
+TEST_F(PlaylistTabBarActionsTest, RefreshActionEmitsRefreshRequested) {
+
+  tab_bar_.set_playlists_with_folders({1, 2});
+  QSignalSpy refresh_spy(&tab_bar_, &PlaylistTabBar::RefreshRequested);
+
+  QAction *refresh = ContextMenuAction(2, u"Refresh"_s);
+  ASSERT_NE(nullptr, refresh);
+  ASSERT_TRUE(refresh->isEnabled());
+  refresh->trigger();
+
+  ASSERT_EQ(1, refresh_spy.count());
+  EXPECT_EQ(2, refresh_spy.first().first().toInt());
+
+}
+
+TEST_F(PlaylistTabBarActionsTest, FoldersActionEmitsFoldersRequested) {
+
+  tab_bar_.set_playlists_with_folders({3});
+  QSignalSpy folders_spy(&tab_bar_, &PlaylistTabBar::FoldersRequested);
+
+  QAction *folders = ContextMenuAction(3, u"Folders…"_s);
+  ASSERT_NE(nullptr, folders);
+  ASSERT_TRUE(folders->isEnabled());
+  folders->trigger();
+
+  ASSERT_EQ(1, folders_spy.count());
+  EXPECT_EQ(3, folders_spy.first().first().toInt());
 
 }
 

@@ -171,6 +171,9 @@ void PlaylistContainer::SetManager(SharedPtr<PlaylistManager> manager) {
   QObject::connect(ui_->tab_bar, &PlaylistTabBar::CurrentIdChanged, &*manager, &PlaylistManager::SetCurrentPlaylist);
   QObject::connect(ui_->tab_bar, &PlaylistTabBar::Rename, &*manager, &PlaylistManager::Rename);
   QObject::connect(ui_->tab_bar, &PlaylistTabBar::Close, &*manager, &PlaylistManager::Close);
+  QObject::connect(ui_->tab_bar, &PlaylistTabBar::RefreshRequested, this, &PlaylistContainer::RefreshPlaylist);
+  QObject::connect(ui_->tab_bar, &PlaylistTabBar::FoldersRequested, this, &PlaylistContainer::ShowPlaylistFolders);
+  QObject::connect(ui_->tab_bar, &PlaylistTabBar::PlayRequested, this, &PlaylistContainer::PlaylistPlayRequested);
   QObject::connect(ui_->tab_bar, &PlaylistTabBar::PlaylistFavorited, &*manager, &PlaylistManager::Favorite);
 
   QObject::connect(ui_->tab_bar, &PlaylistTabBar::PlaylistOrderChanged, &*manager, &PlaylistManager::ChangePlaylistOrder);
@@ -363,6 +366,22 @@ void PlaylistContainer::LoadPlaylist() {
   s.setValue(kLastLoadPlaylist, filename);
 
   manager_->Load(filename);
+
+}
+
+void PlaylistContainer::RefreshPlaylist(const int id) {
+
+  if (!manager_->IsPlaylistOpen(id)) return;
+
+  manager_->playlist(id)->Refresh();
+
+}
+
+void PlaylistContainer::ShowPlaylistFolders(const int id) {
+
+  if (!manager_->IsPlaylistOpen(id)) return;
+
+  Q_EMIT PlaylistFoldersRequested(manager_->playlist(id));
 
 }
 

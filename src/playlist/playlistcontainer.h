@@ -80,6 +80,8 @@ class PlaylistContainer : public QWidget {
   void UndoRedoActionsChanged(QAction *undo, QAction *redo);
   void ViewSelectionModelChanged();
   void LastTabCloseRequested();
+  void PlaylistFoldersRequested(Playlist *playlist);
+  void PlaylistPlayRequested(const int id);
 
  protected:
   // QWidget
@@ -90,6 +92,8 @@ class PlaylistContainer : public QWidget {
   void LoadPlaylist();
   void SaveCurrentPlaylist() { SavePlaylist(-1); }
   void SavePlaylist(const int id);
+  void RefreshPlaylist(const int id);
+  void ShowPlaylistFolders(const int id);
   void ClearPlaylist();
   void GoToNextPlaylistTab();
   void GoToPreviousPlaylistTab();

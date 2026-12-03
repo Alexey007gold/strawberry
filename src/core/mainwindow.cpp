@@ -143,6 +143,7 @@
 #include "playlist/playlist.h"
 #include "playlist/playlistbackend.h"
 #include "playlist/playlistcontainer.h"
+#include "playlist/playlistfoldersdialog.h"
 #include "playlist/playlistlistcontainer.h"
 #include "playlist/playlistmanager.h"
 #include "playlist/playlistsequence.h"
@@ -737,6 +738,12 @@ MainWindow::MainWindow(Application *app,
   QObject::connect(&*app_->playlist_manager(), &PlaylistManager::Error, this, &MainWindow::ShowErrorDialog);
   QObject::connect(&*app_->playlist_manager(), &PlaylistManager::SummaryTextChanged, ui_->playlist_summary, &QLabel::setText);
   QObject::connect(&*app_->playlist_manager(), &PlaylistManager::PlayRequested, this, &MainWindow::PlayIndex);
+
+  QObject::connect(ui_->playlist, &PlaylistContainer::PlaylistPlayRequested, &*app_->player(), &Player::PlayPlaylistFromBookmark);
+  QObject::connect(ui_->playlist, &PlaylistContainer::PlaylistFoldersRequested, this, [this](Playlist *playlist) {
+    PlaylistFoldersDialog dialog(playlist, this);
+    dialog.exec();
+  });
 
   QObject::connect(ui_->playlist->view(), &PlaylistView::doubleClicked, this, &MainWindow::PlaylistDoubleClick);
   QObject::connect(ui_->playlist->view(), &PlaylistView::PlayItem, this, &MainWindow::PlayIndex);

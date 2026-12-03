@@ -69,6 +69,8 @@ PlaylistTabBar::PlaylistTabBar(QWidget *parent)
       action_star_(nullptr),
       action_close_(nullptr),
       action_rename_(nullptr),
+      action_refresh_(nullptr),
+      action_folders_(nullptr),
       action_save_(nullptr),
       action_new_(nullptr),
       drag_hover_tab_(0),
@@ -85,6 +87,8 @@ PlaylistTabBar::PlaylistTabBar(QWidget *parent)
   action_star_ = menu_->addAction(IconLoader::Load(u"star"_s), tr("Star playlist"), this, &PlaylistTabBar::StarSlot);
   action_close_ = menu_->addAction(IconLoader::Load(u"list-remove"_s), tr("Close playlist"), this, &PlaylistTabBar::CloseSlot);
   action_rename_ = menu_->addAction(IconLoader::Load(u"edit-rename"_s), tr("Rename playlist..."), this, &PlaylistTabBar::RenameSlot);
+  action_refresh_ = menu_->addAction(IconLoader::Load(u"view-refresh"_s), tr("Refresh"), this, &PlaylistTabBar::RefreshSlot);
+  action_folders_ = menu_->addAction(IconLoader::Load(u"folder"_s), tr("Folders…"), this, &PlaylistTabBar::FoldersSlot);
   action_save_ = menu_->addAction(IconLoader::Load(u"document-save"_s), tr("Save playlist..."), this, &PlaylistTabBar::SaveSlot);
   menu_->addSeparator();
 
@@ -136,6 +140,9 @@ void PlaylistTabBar::contextMenuEvent(QContextMenuEvent *e) {
   action_star_->setEnabled(menu_index_ != -1 && count() > 1);
   action_close_->setEnabled(menu_index_ != -1 && count() > 1);
   action_rename_->setEnabled(menu_index_ != -1);
+  const bool has_folders = menu_index_ != -1 && PlaylistHasFolders(tabData(menu_index_).toInt());
+  action_refresh_->setEnabled(has_folders);
+  action_folders_->setEnabled(has_folders);
   action_save_->setEnabled(menu_index_ != -1);
 
   menu_->popup(e->globalPos());
@@ -171,16 +178,34 @@ void PlaylistTabBar::mouseDoubleClickEvent(QMouseEvent *e) {
       action_new_->activate(QAction::Trigger);
     }
     else {
-      menu_index_ = index;
-      rename_playlist_id_ = tabData(index).toInt();
-      rename_editor_->setGeometry(tabRect(index));
-      rename_editor_->setText(manager_->GetPlaylistName(rename_playlist_id_));
-      rename_editor_->setVisible(true);
-      rename_editor_->setFocus();
+      Q_EMIT PlayRequested(tabData(index).toInt());
     }
   }
 
   QTabBar::mouseDoubleClickEvent(e);
+
+}
+
+bool PlaylistTabBar::PlaylistHasFolders(const int id) const {
+
+  if (!manager_ || !manager_->IsPlaylistOpen(id)) return false;
+  return !manager_->playlist(id)->folders().isEmpty();
+
+}
+
+void PlaylistTabBar::RefreshSlot() {
+
+  if (menu_index_ == -1) return;
+
+  Q_EMIT RefreshRequested(tabData(menu_index_).toInt());
+
+}
+
+void PlaylistTabBar::FoldersSlot() {
+
+  if (menu_index_ == -1) return;
+
+  Q_EMIT FoldersRequested(tabData(menu_index_).toInt());
 
 }
 
