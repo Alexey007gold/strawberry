@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <memory>
 #include <chrono>
+#include <optional>
 
 #include <QtGlobal>
 #include <QObject>
@@ -34,6 +35,9 @@
 #include <QString>
 #include <QUrl>
 #include <QDateTime>
+#include <QDir>
+#include <QFileInfo>
+#include <QStringList>
 #include <QTimer>
 #include <QSettings>
 
@@ -61,6 +65,8 @@
 #include "engine/gstengine.h"
 
 #include "collection/collectionbackend.h"
+#include "playlist/folderplaylistmerge.h"
+#include "playlist/folderscanner.h"
 #include "playlist/playlist.h"
 #include "playlist/playlistfilter.h"
 #include "playlist/playlistitem.h"
@@ -80,6 +86,10 @@ constexpr char kPlaybackPlaylist[] = "playback_playlist";
 constexpr int kBookmarkSaveIntervalMsec = 5000;
 // Playing a track this long resets the count of errors that stops playback when repeating tracks that fail.
 constexpr int kErrorResetPlayingSec = 5;
+
+bool IsMissingLocalFile(const QUrl &url) {
+  return url.isLocalFile() && !QFileInfo::exists(url.toLocalFile());
+}
 }  // namespace
 
 Player::Player(const SharedPtr<TaskManager> task_manager, const SharedPtr<UrlHandlers> url_handlers, const SharedPtr<PlaylistManager> playlist_manager, QObject *parent)
@@ -761,7 +771,7 @@ void Player::PreviousItem(const EngineBase::TrackChangeFlags change) {
     return;
   }
 
-  PlayAt(i, false, 0, change, Playlist::AutoScroll::Always, false);
+  PlayAtInDirection(i, false, 0, change, Playlist::AutoScroll::Always, false, false, true);
 
 }
 
@@ -884,12 +894,17 @@ void Player::VolumeDown() {
 
 void Player::PlayAt(const int index, const bool pause, const quint64 offset_nanosec, EngineBase::TrackChangeFlags change, const Playlist::AutoScroll autoscroll, const bool reshuffle, const bool force_inform) {
 
+  PlayAtInDirection(index, pause, offset_nanosec, change, autoscroll, reshuffle, force_inform, false);
+
+}
+
+void Player::PlayAtInDirection(const int index, const bool pause, const quint64 offset_nanosec, EngineBase::TrackChangeFlags change, const Playlist::AutoScroll autoscroll, const bool reshuffle, const bool force_inform, const bool backwards) {
+
   if (playing_playlist_id_ != playlist_manager_->active_id()) {
     SaveBookmark();
   }
 
   pause_time_ = pause ? QDateTime::currentDateTime() : QDateTime();
-  play_offset_nanosec_ = offset_nanosec;
   playing_start_position_ = -1;
   current_track_loading_url_.clear();
 
@@ -902,22 +917,31 @@ void Player::PlayAt(const int index, const bool pause, const quint64 offset_nano
     Q_EMIT TrackSkipped(current_item_);
   }
 
-  if (current_item_ && playlist_manager_->active()->has_item_at(index) && current_item_->EffectiveMetadata().IsOnSameAlbum(playlist_manager_->active()->item_at(index)->EffectiveMetadata())) {
+  Playlist *active_playlist = playlist_manager_->active();
+
+  if (reshuffle) active_playlist->ReshuffleIndices();
+
+  const PlaylistItemPtr requested_item = active_playlist->has_item_at(index) ? active_playlist->item_at(index) : PlaylistItemPtr();
+  const std::optional<int> row = RowSkippingMissingFiles(index, backwards, change & EngineBase::TrackChangeType::Manual);
+  if (!row) return;
+
+  const bool skipped_requested_item = requested_item && active_playlist->row_of(requested_item) != *row;
+  const quint64 start_offset_nanosec = skipped_requested_item ? 0 : offset_nanosec;
+  play_offset_nanosec_ = start_offset_nanosec;
+
+  if (current_item_ && active_playlist->has_item_at(*row) && current_item_->EffectiveMetadata().IsOnSameAlbum(active_playlist->item_at(*row)->EffectiveMetadata())) {
     change |= EngineBase::TrackChangeType::SameAlbum;
   }
 
-  if (reshuffle) playlist_manager_->active()->ReshuffleIndices();
-
-  playlist_manager_->active()->set_current_row(index, autoscroll, false, force_inform);
-  if (playlist_manager_->active()->current_row() == -1) {
+  active_playlist->set_current_row(*row, autoscroll, false, force_inform);
+  if (active_playlist->current_row() == -1) {
     // Maybe index didn't exist in the playlist.
     return;
   }
 
-  Playlist *active_playlist = playlist_manager_->active();
   current_item_ = active_playlist->current_item();
   playing_playlist_id_ = active_playlist->id();
-  active_playlist->SetBookmark(active_playlist->current_row(), static_cast<qint64>(offset_nanosec) / kNsecPerMsec);
+  active_playlist->SetBookmark(active_playlist->current_row(), static_cast<qint64>(start_offset_nanosec) / kNsecPerMsec);
 
   // play_offset_nanosec_ was already set to offset_nanosec above, and is only raised here if it's too low for the scan requirements.
   play_end_sec_ = 0;
@@ -1172,6 +1196,8 @@ void Player::TrackAboutToEnd() {
   // Crossfade is off, so start preloading the next track, so we don't get a gap between songs.
   if (!has_next_row || !next_item) return;
 
+  if (IsMissingLocalFile(next_item->OriginalUrl())) return;
+
   QUrl url = next_item->EffectiveUrl();
 
   // Get the actual track URL rather than the stream URL.
@@ -1220,6 +1246,8 @@ void Player::ValidSongRequested(const QUrl &url) {
 
 void Player::InvalidSongRequested(const QUrl &url) {
 
+  if (HandleMissingCurrentFile(url)) return;
+
   if (greyout_) Q_EMIT SongChangeRequestProcessed(url, false);
 
   // The song that failed is the current song, the URL is its stream URL for an engine error, or its URL for an URL handler error.
@@ -1242,6 +1270,66 @@ void Player::InvalidSongRequested(const QUrl &url) {
   }
 
   NextItem(EngineBase::TrackChangeType::Auto, Playlist::AutoScroll::Maybe);
+
+}
+
+std::optional<int> Player::RowSkippingMissingFiles(const int index, const bool backwards, const bool ignore_repeat_track) {
+
+  Playlist *playlist = playlist_manager_->active();
+  const int max_removals = playlist->rowCount();
+  int removals = 0;
+  int row = index;
+
+  while (playlist->has_item_at(row)) {
+    const FolderPlaylistMerge::FileState state = playlist->FileStateAt(row);
+    if (state == FolderPlaylistMerge::FileState::Present) return row;
+    if (state == FolderPlaylistMerge::FileState::Unreachable) {
+      StopUnreachable(playlist->item_at(row)->OriginalUrl(), playlist->folders());
+      return std::nullopt;
+    }
+    if (removals == max_removals) break;
+
+    playlist->set_current_row(row, Playlist::AutoScroll::Never, true);
+    playlist->RemoveMissingItem(playlist->current_row());
+    ++removals;
+    row = backwards ? playlist->take_previous_row(ignore_repeat_track) : playlist->next_row(ignore_repeat_track);
+  }
+
+  if (removals == 0) return row;
+
+  StopKeepingBookmark();
+  return std::nullopt;
+
+}
+
+bool Player::HandleMissingCurrentFile(const QUrl &url) {
+
+  if (!current_item_ || !url.isLocalFile() || (url != current_item_->OriginalUrl() && url != current_item_->EffectiveUrl())) return false;
+
+  Playlist *playlist = playlist_manager_->active();
+  const int row = playlist->row_of(current_item_);
+
+  switch (playlist->FileStateAt(row)) {
+    case FolderPlaylistMerge::FileState::Present:
+      return false;
+    case FolderPlaylistMerge::FileState::Unreachable:
+      StopUnreachable(current_item_->OriginalUrl(), playlist->folders());
+      return true;
+    case FolderPlaylistMerge::FileState::Missing:
+      break;
+  }
+
+  playlist->RemoveMissingItem(row);
+  nb_errors_received_ = std::max(0, nb_errors_received_ - 1);
+  NextItem(EngineBase::TrackChangeType::Auto, Playlist::AutoScroll::Maybe);
+  return true;
+
+}
+
+void Player::StopUnreachable(const QUrl &url, const QStringList &folders) {
+
+  StopKeepingBookmark();
+  Q_EMIT Error(tr("Can't reach %1; nothing was removed").arg(QDir::toNativeSeparators(FolderScanner::RootOf(url, folders))));
 
 }
 

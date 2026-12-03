@@ -212,6 +212,9 @@ class Playlist : public QAbstractListModel {
   qint64 bookmark_position_ms() const { return bookmark_position_ms_; }
   void ClearBookmark();
 
+  FolderPlaylistMerge::FileState FileStateAt(const int row) const;
+  void RemoveMissingItem(const int row);
+
   int current_row() const;
   int last_played_row() const;
   void reset_last_played() { last_played_item_index_ = QPersistentModelIndex(); }
