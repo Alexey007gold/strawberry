@@ -1403,6 +1403,7 @@ if(APPLE)
     src/utilities/macosutils.mm
     src/core/scoped_nsautorelease_pool.mm
     src/core/mac_startup.mm
+    src/core/macsleepnotifier.mm
     src/systemtrayicon/macsystemtrayicon.mm
     src/osd/osdmac.mm
     src/widgets/searchfield_mac.mm
@@ -1411,6 +1412,7 @@ if(APPLE)
     src/device/macosdevicelister.mm
   )
   list(APPEND HEADERS
+    src/core/macsleepnotifier.h
     src/systemtrayicon/macsystemtrayicon.h
     src/osd/osdmac.h
     src/device/scopedioobject.h

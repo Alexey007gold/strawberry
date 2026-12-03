@@ -50,6 +50,7 @@
 #include <QTest>
 #include <QThread>
 #include <QUndoStack>
+#include <QTimer>
 #include <QUrl>
 #include <QUuid>
 #include <QWindow>
@@ -130,6 +131,7 @@ class TestEngine : public EngineBase {
     played_paused = pause;
     played_offset_nanosec = offset_nanosec;
     current_state = pause ? State::Paused : State::Playing;
+    play_offsets << offset_nanosec;
     return true;
   }
   void Stop(const bool stop_after = false) override { Q_UNUSED(stop_after) }
@@ -142,8 +144,8 @@ class TestEngine : public EngineBase {
   void Seek(const quint64 offset_nanosec) override { Q_UNUSED(offset_nanosec) }
   void SetVolumeSW(const uint percent) override { Q_UNUSED(percent) }
   void SetMuteSW(const bool mute) override { Q_UNUSED(mute) }
-  qint64 position_nanosec() const override { return 1'000'000'000LL; }
-  qint64 length_nanosec() const override { return 10'000'000'000LL; }
+  qint64 position_nanosec() const override { return position_nanosec_; }
+  qint64 length_nanosec() const override { return length_nanosec_; }
   OutputDetailsList GetOutputsList() const override { return OutputDetailsList(); }
   bool ValidOutput(const QString &output) override {
     Q_UNUSED(output)
@@ -172,6 +174,9 @@ class TestEngine : public EngineBase {
   quint64 played_offset_nanosec = 0;
   QList<QUrl> played_urls;
   QList<QUrl> preloaded_urls;
+  qint64 position_nanosec_ = 1'000'000'000LL;
+  qint64 length_nanosec_ = 10'000'000'000LL;
+  QList<quint64> play_offsets;
 };
 
 // Generates songs with increasing numbers for a dynamic playlist.
@@ -416,6 +421,32 @@ class PlayerTest : public ::testing::Test {
     s.endGroup();
     player_->ReloadSettings();
   }
+
+  static PlaylistItemPtr MakeFileItem(const QString &title) {
+    Song song(Song::Source::LocalFile);
+    song.Init(title, u"Artist"_s, u"Album"_s, 600);
+    song.set_url(QUrl::fromLocalFile(u"/music/"_s + title + u".mp3"_s));
+    return PlaylistItem::NewFromSong(song);
+  }
+
+  Playlist *NewFilePlaylist(const QString &name) {
+    playlist_manager_->New(name);
+    Playlist *playlist = playlist_manager_->current();
+    playlist->InsertItems(PlaylistItemPtrList() << MakeFileItem(name + u"1"_s) << MakeFileItem(name + u"2"_s) << MakeFileItem(name + u"3"_s));
+    return playlist;
+  }
+
+  Playlist *ActivateNewFilePlaylist(const QString &name) {
+    Playlist *playlist = NewFilePlaylist(name);
+    playlist_manager_->SetActivePlaylist(playlist->id());
+    return playlist;
+  }
+
+  void PlayRow(const int row) {
+    player_->PlayAt(row, false, 0, EngineBase::TrackChangeType::Manual, Playlist::AutoScroll::Never, true);
+  }
+
+  QTimer *BookmarkTimer() const { return player_->bookmark_timer_; }
 
   static void RemoveCrossfadeSettings() {
     Settings s;
@@ -1917,6 +1948,231 @@ TEST_F(PlayerRatingHoverTest, BackAndForwardButtonsOnlySkipSongs) {
   EXPECT_EQ(QList<int>() << 1, selected_rows());
   EXPECT_EQ(4, player->next_count);
   EXPECT_EQ(3, player->previous_count);
+
+}
+
+TEST_F(PlayerTest, PauseSavesBookmark) {
+
+  SharedPtr<TestEngine> engine = UseTestEngine();
+  ActivateNewFilePlaylist(u"A"_s);
+  PlayRow(1);
+  engine->position_nanosec_ = 42'000'000'000LL;
+
+  player_->Pause();
+
+  EXPECT_EQ(1, playlist_manager_->active()->bookmark_row());
+  EXPECT_EQ(42000, playlist_manager_->active()->bookmark_position_ms());
+
+}
+
+TEST_F(PlayerTest, StopSavesBookmark) {
+
+  SharedPtr<TestEngine> engine = UseTestEngine();
+  Playlist *playlist = ActivateNewFilePlaylist(u"A"_s);
+  PlayRow(1);
+  engine->position_nanosec_ = 15'000'000'000LL;
+
+  player_->Stop();
+
+  EXPECT_EQ(1, playlist->bookmark_row());
+  EXPECT_EQ(15000, playlist->bookmark_position_ms());
+
+}
+
+TEST_F(PlayerTest, UnseekableTrackSavesBookmarkAtZero) {
+
+  SharedPtr<TestEngine> engine = UseTestEngine();
+  Playlist *playlist = ActivateNewFilePlaylist(u"A"_s);
+  PlayRow(1);
+  engine->length_nanosec_ = 0;
+  engine->position_nanosec_ = 42'000'000'000LL;
+
+  player_->Stop();
+
+  EXPECT_EQ(1, playlist->bookmark_row());
+  EXPECT_EQ(0, playlist->bookmark_position_ms());
+
+}
+
+TEST_F(PlayerTest, PeriodicSaveOnlyWhilePlaying) {
+
+  SharedPtr<TestEngine> engine = UseTestEngine();
+  Playlist *playlist = ActivateNewFilePlaylist(u"A"_s);
+  PlayRow(0);
+  EngineStateChanged(EngineBase::State::Playing);
+  ASSERT_TRUE(BookmarkTimer()->isActive());
+  EXPECT_EQ(5000, BookmarkTimer()->interval());
+
+  engine->position_nanosec_ = 7'000'000'000LL;
+  BookmarkTimer()->setInterval(1);
+  QSignalSpy spy_timeout(BookmarkTimer(), &QTimer::timeout);
+  ASSERT_TRUE(spy_timeout.wait(1000));
+
+  EXPECT_EQ(0, playlist->bookmark_row());
+  EXPECT_EQ(7000, playlist->bookmark_position_ms());
+
+  engine->position_nanosec_ = 8'000'000'000LL;
+  player_->Pause();
+  EngineStateChanged(EngineBase::State::Paused);
+  EXPECT_FALSE(BookmarkTimer()->isActive());
+  EXPECT_EQ(8000, playlist->bookmark_position_ms());
+
+  player_->SaveBookmark();
+
+  EXPECT_FALSE(playlist_manager_->active()->SetBookmark(0, 8000));
+
+}
+
+TEST_F(PlayerTest, PlayFromIdleResumesBookmark) {
+
+  SharedPtr<TestEngine> engine = UseTestEngine();
+  engine->current_state = EngineBase::State::Idle;
+  Playlist *playlist = NewFilePlaylist(u"A"_s);
+  playlist->SetBookmark(2, 30000);
+
+  player_->PlayPause();
+
+  EXPECT_EQ(playlist->id(), playlist_manager_->active_id());
+  EXPECT_EQ(2, playlist->current_row());
+  EXPECT_EQ(QList<quint64>() << 30000ULL * 1000000ULL, engine->play_offsets);
+
+}
+
+TEST_F(PlayerTest, PlayPlaylistFromBookmarkSwitchesAndSavesOld) {
+
+  SharedPtr<TestEngine> engine = UseTestEngine();
+  Playlist *playlist_a = ActivateNewFilePlaylist(u"A"_s);
+  Playlist *playlist_b = NewFilePlaylist(u"B"_s);
+  playlist_b->SetBookmark(1, 20000);
+  PlayRow(0);
+  engine->position_nanosec_ = 10'000'000'000LL;
+  engine->play_offsets.clear();
+
+  player_->PlayPlaylistFromBookmark(playlist_b->id());
+
+  EXPECT_EQ(0, playlist_a->bookmark_row());
+  EXPECT_EQ(10000, playlist_a->bookmark_position_ms());
+  EXPECT_EQ(playlist_b->id(), playlist_manager_->active_id());
+  EXPECT_EQ(playlist_b->id(), playlist_manager_->current_id());
+  EXPECT_EQ(1, playlist_b->current_row());
+  EXPECT_EQ(QList<quint64>() << 20000ULL * 1000000ULL, engine->play_offsets);
+
+}
+
+TEST_F(PlayerTest, PlayPlaylistFromBookmarkNoopWhenAlreadyActive) {
+
+  SharedPtr<TestEngine> engine = UseTestEngine();
+  Playlist *playlist = ActivateNewFilePlaylist(u"A"_s);
+  PlayRow(1);
+  engine->position_nanosec_ = 10'000'000'000LL;
+  engine->play_offsets.clear();
+
+  player_->PlayPlaylistFromBookmark(playlist->id());
+  player_->Pause();
+  player_->PlayPlaylistFromBookmark(playlist->id());
+
+  EXPECT_TRUE(engine->play_offsets.isEmpty());
+  EXPECT_EQ(1, playlist->current_row());
+  EXPECT_EQ(EngineBase::State::Paused, engine->state());
+
+}
+
+TEST_F(PlayerTest, PlayPlaylistFromBookmarkWithoutBookmarkStartsFirstRow) {
+
+  SharedPtr<TestEngine> engine = UseTestEngine();
+  ActivateNewFilePlaylist(u"A"_s);
+  Playlist *playlist_b = NewFilePlaylist(u"B"_s);
+  PlayRow(2);
+  engine->play_offsets.clear();
+
+  player_->PlayPlaylistFromBookmark(playlist_b->id());
+
+  EXPECT_EQ(0, playlist_b->current_row());
+  EXPECT_EQ(QList<quint64>() << 0ULL, engine->play_offsets);
+
+}
+
+TEST_F(PlayerTest, PlayAtInOtherPlaylistSavesOldBookmark) {
+
+  SharedPtr<TestEngine> engine = UseTestEngine();
+  Playlist *playlist_a = ActivateNewFilePlaylist(u"A"_s);
+  Playlist *playlist_b = NewFilePlaylist(u"B"_s);
+  PlayRow(2);
+  engine->position_nanosec_ = 33'000'000'000LL;
+
+  playlist_manager_->SetActiveToCurrent();
+  PlayRow(1);
+
+  EXPECT_EQ(2, playlist_a->bookmark_row());
+  EXPECT_EQ(33000, playlist_a->bookmark_position_ms());
+  EXPECT_EQ(1, playlist_b->bookmark_row());
+  EXPECT_EQ(0, playlist_b->bookmark_position_ms());
+
+}
+
+TEST_F(PlayerTest, TrackEndMovesBookmarkToNextAtZero) {
+
+  SharedPtr<TestEngine> engine = UseTestEngine();
+  Playlist *playlist = ActivateNewFilePlaylist(u"A"_s);
+  PlayRow(0);
+  engine->position_nanosec_ = 599'000'000'000LL;
+  player_->SaveBookmark();
+
+  TrackEnded();
+
+  EXPECT_EQ(1, playlist->bookmark_row());
+  EXPECT_EQ(0, playlist->bookmark_position_ms());
+
+}
+
+TEST_F(PlayerTest, LastTrackEndKeepsBookmarkOnLastRowAtZero) {
+
+  SharedPtr<TestEngine> engine = UseTestEngine();
+  Playlist *playlist = ActivateNewFilePlaylist(u"A"_s);
+  PlayRow(2);
+  engine->position_nanosec_ = 599'000'000'000LL;
+  player_->SaveBookmark();
+  ASSERT_EQ(599000, playlist->bookmark_position_ms());
+
+  TrackEnded();
+
+  EXPECT_FALSE(player_->GetCurrentItem());
+  EXPECT_EQ(2, playlist->bookmark_row());
+  EXPECT_EQ(0, playlist->bookmark_position_ms());
+
+}
+
+TEST_F(PlayerTest, ResumePlaybackUsesBookmark) {
+
+  const auto cleanup = qScopeGuard([]() { RemoveResumeSettings(); });
+  SharedPtr<TestEngine> engine = UseTestEngine();
+  engine->current_state = EngineBase::State::Idle;
+  Playlist *playlist = NewFilePlaylist(u"A"_s);
+  playlist->SetBookmark(2, 30000);
+  SavePlaybackStatus(playlist->id());
+
+  player_->PlaylistsLoaded();
+
+  EXPECT_EQ(playlist->id(), playlist_manager_->active_id());
+  EXPECT_EQ(2, playlist->current_row());
+  EXPECT_EQ(QList<quint64>() << 30000ULL * 1000000ULL, engine->play_offsets);
+
+}
+
+TEST_F(PlayerTest, ResumePausedPlaybackUsesBookmark) {
+
+  const auto cleanup = qScopeGuard([]() { RemoveResumeSettings(); });
+  SharedPtr<TestEngine> engine = UseTestEngine();
+  engine->current_state = EngineBase::State::Idle;
+  Playlist *playlist = NewFilePlaylist(u"A"_s);
+  playlist->SetBookmark(1, 12000);
+  SavePlaybackStatus(playlist->id(), EngineBase::State::Paused);
+
+  player_->PlaylistsLoaded();
+
+  EXPECT_EQ(1, playlist->current_row());
+  EXPECT_EQ(QList<quint64>() << 12000ULL * 1000000ULL, engine->play_offsets);
+  EXPECT_EQ(EngineBase::State::Paused, engine->state());
 
 }
 
