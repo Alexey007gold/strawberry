@@ -235,6 +235,21 @@ TEST_F(FolderScannerTest, StateOfUsesAncestorFolderNotParentDirectory) {
   EXPECT_EQ(FileState::Unreachable, FolderScanner::StateOf(url, QStringList() << folder));
 }
 
+TEST_F(FolderScannerTest, StateOfInUnlistableSubdirectoryIsUnreachable) {
+  ASSERT_TRUE(dir_.isValid());
+  const QString folder = dir_.filePath(u"lib"_s);
+  const QString locked = folder + u"/locked"_s;
+  CreateFile(locked + u"/a.mp3"_s);
+  CreateFile(locked + u"/deep/b.mp3"_s);
+  const QStringList folders = QStringList() << folder;
+  restore_paths_ << locked;
+  ASSERT_TRUE(QFile::setPermissions(locked, QFileDevice::Permissions()));
+
+  EXPECT_EQ(FileState::Unreachable, FolderScanner::StateOf(QUrl::fromLocalFile(locked + u"/a.mp3"_s), folders));
+  EXPECT_EQ(FileState::Unreachable, FolderScanner::StateOf(QUrl::fromLocalFile(locked + u"/deep/b.mp3"_s), folders));
+  EXPECT_EQ(FileState::Missing, FolderScanner::StateOf(QUrl::fromLocalFile(folder + u"/gone/c.mp3"_s), folders));
+}
+
 TEST_F(FolderScannerTest, StateOfWithoutRememberedFolderUsesParentDirectory) {
   ASSERT_TRUE(dir_.isValid());
   const QUrl in_existing_parent = QUrl::fromLocalFile(dir_.filePath(u"a.mp3"_s));
