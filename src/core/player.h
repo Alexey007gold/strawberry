@@ -50,6 +50,9 @@ class Equalizer;
 #if defined(HAVE_DBUS) && !defined(Q_OS_MACOS)
 class SleepInhibitor;
 #endif
+#ifdef Q_OS_MACOS
+class MacSleepNotifier;
+#endif
 
 class Player : public PlayerInterface {
   Q_OBJECT
@@ -119,6 +122,9 @@ class Player : public PlayerInterface {
 
   void HandleAuthentication();
 
+  void SaveBookmark();
+  void PlayPlaylistFromBookmark(const int playlist_id);
+
  private Q_SLOTS:
   void UrlHandlerRegistered(UrlHandler *url_handler) const;
   void UrlHandlerUnregistered(UrlHandler *url_handler);
@@ -150,6 +156,10 @@ class Player : public PlayerInterface {
 
   void SetMuted(const bool mute);
 
+  void SetPlayingBookmark(const qint64 position_ms);
+  void StopKeepingBookmark(const bool stop_after = false);
+  void PlayActiveFromBookmark(const bool pause, const quint64 fallback_offset_nanosec, const EngineBase::TrackChangeFlags change, const Playlist::AutoScroll autoscroll);
+
  private:
   const SharedPtr<TaskManager> task_manager_;
   const SharedPtr<UrlHandlers> url_handlers_;
@@ -158,8 +168,12 @@ class Player : public PlayerInterface {
   AnalyzerContainer *analyzer_;
   SharedPtr<Equalizer> equalizer_;
   QTimer *timer_save_volume_;
+  QTimer *bookmark_timer_;
 #if defined(HAVE_DBUS) && !defined(Q_OS_MACOS)
   SleepInhibitor *sleep_inhibitor_;
+#endif
+#ifdef Q_OS_MACOS
+  MacSleepNotifier *mac_sleep_notifier_;
 #endif
 
   bool playlists_loaded_;
@@ -167,6 +181,7 @@ class Player : public PlayerInterface {
   bool play_requested_;
 
   PlaylistItemPtr current_item_;
+  int playing_playlist_id_;
 
   bool pause_;
   EngineBase::TrackChangeFlags stream_change_type_;

@@ -52,6 +52,9 @@
 #if defined(HAVE_DBUS) && !defined(Q_OS_MACOS)
 #  include "core/sleepinhibitor.h"
 #endif
+#ifdef Q_OS_MACOS
+#  include "core/macsleepnotifier.h"
+#endif
 #include "utilities/strutils.h"
 
 #include "engine/enginebase.h"
@@ -74,7 +77,7 @@ constexpr char kSettingsGroup[] = "Player";
 constexpr char kVolume[] = "volume";
 constexpr char kPlaybackState[] = "playback_state";
 constexpr char kPlaybackPlaylist[] = "playback_playlist";
-constexpr char kPlaybackPosition[] = "playback_position";
+constexpr int kBookmarkSaveIntervalMsec = 5000;
 // Playing a track this long resets the count of errors that stops playback when repeating tracks that fail.
 constexpr int kErrorResetPlayingSec = 5;
 }  // namespace
@@ -88,12 +91,17 @@ Player::Player(const SharedPtr<TaskManager> task_manager, const SharedPtr<UrlHan
       analyzer_(nullptr),
       equalizer_(nullptr),
       timer_save_volume_(new QTimer(this)),
+      bookmark_timer_(new QTimer(this)),
 #if defined(HAVE_DBUS) && !defined(Q_OS_MACOS)
       sleep_inhibitor_(new SleepInhibitor(this)),
+#endif
+#ifdef Q_OS_MACOS
+      mac_sleep_notifier_(nullptr),
 #endif
       playlists_loaded_(false),
       skip_resume_playback_(false),
       play_requested_(false),
+      playing_playlist_id_(-1),
       pause_(false),
       stream_change_type_(EngineBase::TrackChangeType::First),
       autoscroll_(Playlist::AutoScroll::Maybe),
@@ -115,6 +123,9 @@ Player::Player(const SharedPtr<TaskManager> task_manager, const SharedPtr<UrlHan
   timer_save_volume_->setSingleShot(true);
   timer_save_volume_->setInterval(5s);
   QObject::connect(timer_save_volume_, &QTimer::timeout, this, &Player::SaveVolume);
+
+  bookmark_timer_->setInterval(kBookmarkSaveIntervalMsec);
+  QObject::connect(bookmark_timer_, &QTimer::timeout, this, &Player::SaveBookmark);
 
   QObject::connect(&*url_handlers, &UrlHandlers::Registered, this, &Player::UrlHandlerRegistered);
   QObject::connect(&*url_handlers, &UrlHandlers::UnRegistered, this, &Player::UrlHandlerUnregistered);
@@ -150,6 +161,11 @@ void Player::Init() {
   engine_->SetStereoBalance(equalizer_->stereo_balance());
   engine_->SetEqualizerEnabled(equalizer_->is_equalizer_enabled());
   engine_->SetEqualizerParameters(equalizer_->preamp_value(), equalizer_->gain_values());
+
+#ifdef Q_OS_MACOS
+  mac_sleep_notifier_ = new MacSleepNotifier(this);
+  QObject::connect(mac_sleep_notifier_, &MacSleepNotifier::AboutToSleep, this, &Player::SaveBookmark);
+#endif
 
   ReloadSettings();
 
@@ -219,17 +235,17 @@ void Player::SaveVolume() {
 
 void Player::SavePlaybackStatus() {
 
+  SaveBookmark();
+
   Settings s;
 
   s.beginGroup(kSettingsGroup);
   s.setValue(kPlaybackState, static_cast<int>(GetState()));
   if (GetState() == EngineBase::State::Playing || GetState() == EngineBase::State::Paused) {
     s.setValue(kPlaybackPlaylist, playlist_manager_->active()->id());
-    s.setValue(kPlaybackPosition, engine_->position_nanosec() / kNsecPerSec);
   }
   else {
     s.setValue(kPlaybackPlaylist, -1);
-    s.setValue(kPlaybackPosition, 0);
   }
   s.endGroup();
 
@@ -268,7 +284,6 @@ void Player::ResumePlayback() {
   s.beginGroup(kSettingsGroup);
   const EngineBase::State playback_state = static_cast<EngineBase::State>(s.value(kPlaybackState, static_cast<int>(EngineBase::State::Empty)).toInt());
   const int playback_playlist = s.value(kPlaybackPlaylist, -1).toInt();
-  const quint64 playback_position = s.value(kPlaybackPosition, 0).toULongLong();
   s.endGroup();
 
   // A track or files requested at startup, like with --play-playlist, are handled before this and take priority over the saved playback.
@@ -279,10 +294,10 @@ void Player::ResumePlayback() {
     playlist_manager_->SetActiveToCurrent();
     // A play request at startup resumes the saved track, but shouldn't leave it paused.
     if (playback_state == EngineBase::State::Playing || play_requested_) {
-      Play(playback_position * kNsecPerSec);
+      Play();
     }
     else if (playback_state == EngineBase::State::Paused) {
-      PlayWithPause(playback_position * kNsecPerSec);
+      PlayWithPause(0);
     }
   }
 
@@ -290,7 +305,6 @@ void Player::ResumePlayback() {
   s.beginGroup(kSettingsGroup);
   s.setValue(kPlaybackState, static_cast<int>(EngineBase::State::Empty));
   s.setValue(kPlaybackPlaylist, -1);
-  s.setValue(kPlaybackPosition, 0);
   s.endGroup();
 
 }
@@ -496,14 +510,14 @@ void Player::NextItem(const EngineBase::TrackChangeFlags change, const Playlist:
       if ((repeat_mode == PlaylistSequence::RepeatMode::Track && nb_errors_received_ >= 3) || (nb_errors_received_ >= playlist_manager_->active()->filter()->rowCount())) {
         // We received too many "Error" state changes: probably looping over a playlist which contains only unavailable elements: stop now.
         nb_errors_received_ = 0;
-        Stop();
+        StopKeepingBookmark();
         return;
       }
     }
   }
 
   if (nb_errors_received_ >= 100) {
-    Stop();
+    StopKeepingBookmark();
     return;
   }
 
@@ -515,7 +529,13 @@ void Player::NextItem(const EngineBase::TrackChangeFlags change, const Playlist:
     playlist_manager_->active()->set_current_row(i);
     playlist_manager_->active()->reset_last_played();
     Q_EMIT PlaylistFinished();
-    Stop();
+    if (change & EngineBase::TrackChangeType::Auto) {
+      SetPlayingBookmark(0);
+      StopKeepingBookmark();
+    }
+    else {
+      Stop();
+    }
     return;
   }
 
@@ -568,11 +588,15 @@ bool Player::HandleStopAfter(const Playlist::AutoScroll autoscroll) {
     const int next_row = playlist_manager_->active()->next_row();
     if (next_row != -1) {
       playlist_manager_->active()->set_current_row(next_row, autoscroll, true);
+      playlist_manager_->active()->SetBookmark(next_row, 0);
+    }
+    else {
+      SetPlayingBookmark(0);
     }
 
     playlist_manager_->active()->StopAfter(-1);
 
-    Stop(true);
+    StopKeepingBookmark(true);
     return true;
   }
 
@@ -611,6 +635,7 @@ void Player::PlayPause(const quint64 offset_nanosec, const Playlist::AutoScroll 
         Stop();
       }
       else {
+        SaveBookmark();
         pause_time_ = QDateTime::currentDateTime();
         play_offset_nanosec_ = static_cast<quint64>(engine_->position_nanosec());
         engine_->Pause();
@@ -624,11 +649,7 @@ void Player::PlayPause(const quint64 offset_nanosec, const Playlist::AutoScroll 
       pause_time_ = QDateTime();
       play_offset_nanosec_ = offset_nanosec;
       playlist_manager_->SetActivePlaylist(playlist_manager_->current_id());
-      if (playlist_manager_->active()->rowCount() == 0) break;
-      int i = playlist_manager_->active()->current_row();
-      if (i == -1) i = playlist_manager_->active()->last_played_row();
-      if (i == -1) i = 0;
-      PlayAt(i, false, offset_nanosec, EngineBase::TrackChangeType::First, autoscroll, true);
+      PlayActiveFromBookmark(false, offset_nanosec, EngineBase::TrackChangeType::First, autoscroll);
       break;
     }
   }
@@ -678,6 +699,13 @@ void Player::RestartOrPrevious() {
 }
 
 void Player::Stop(const bool stop_after) {
+
+  SaveBookmark();
+  StopKeepingBookmark(stop_after);
+
+}
+
+void Player::StopKeepingBookmark(const bool stop_after) {
 
   // A play request waiting for the playlists to be loaded is older than this request.
   play_requested_ = false;
@@ -742,6 +770,13 @@ void Player::EngineStateChanged(const EngineBase::State state) {
   }
   else if (state == EngineBase::State::Empty || state == EngineBase::State::Idle) {
     nb_errors_received_ = 0;
+  }
+
+  if (state == EngineBase::State::Playing) {
+    bookmark_timer_->start();
+  }
+  else {
+    bookmark_timer_->stop();
   }
 
 #if defined(HAVE_DBUS) && !defined(Q_OS_MACOS)
@@ -845,6 +880,10 @@ void Player::VolumeDown() {
 
 void Player::PlayAt(const int index, const bool pause, const quint64 offset_nanosec, EngineBase::TrackChangeFlags change, const Playlist::AutoScroll autoscroll, const bool reshuffle, const bool force_inform) {
 
+  if (playing_playlist_id_ != playlist_manager_->active_id()) {
+    SaveBookmark();
+  }
+
   pause_time_ = pause ? QDateTime::currentDateTime() : QDateTime();
   play_offset_nanosec_ = offset_nanosec;
   playing_start_position_ = -1;
@@ -873,6 +912,8 @@ void Player::PlayAt(const int index, const bool pause, const quint64 offset_nano
 
   Playlist *active_playlist = playlist_manager_->active();
   current_item_ = active_playlist->current_item();
+  playing_playlist_id_ = active_playlist->id();
+  active_playlist->SetBookmark(active_playlist->current_row(), static_cast<qint64>(offset_nanosec) / kNsecPerMsec);
 
   // play_offset_nanosec_ was already set to offset_nanosec above, and is only raised here if it's too low for the scan requirements.
   play_end_sec_ = 0;
@@ -1029,6 +1070,7 @@ void Player::Pause() {
   // A play request waiting for the playlists to be loaded is older than this request.
   play_requested_ = false;
 
+  SaveBookmark();
   engine_->Pause();
 
 }
@@ -1059,11 +1101,27 @@ void Player::PlayWithPause(const quint64 offset_nanosec) {
   pause_time_ = QDateTime();
   play_offset_nanosec_ = offset_nanosec;
   playlist_manager_->SetActivePlaylist(playlist_manager_->current_id());
-  if (playlist_manager_->active()->rowCount() == 0) return;
-  int i = playlist_manager_->active()->current_row();
-  if (i == -1) i = playlist_manager_->active()->last_played_row();
-  if (i == -1) i = 0;
-  PlayAt(i, true, offset_nanosec, EngineBase::TrackChangeType::First, Playlist::AutoScroll::Always, true);
+  PlayActiveFromBookmark(true, offset_nanosec, EngineBase::TrackChangeType::First, Playlist::AutoScroll::Always);
+
+}
+
+void Player::PlayActiveFromBookmark(const bool pause, const quint64 fallback_offset_nanosec, const EngineBase::TrackChangeFlags change, const Playlist::AutoScroll autoscroll) {
+
+  Playlist *playlist = playlist_manager_->active();
+  if (playlist->rowCount() == 0) return;
+
+  int row = playlist->bookmark_row();
+  quint64 offset_nanosec = fallback_offset_nanosec;
+  if (row == -1) {
+    row = playlist->current_row();
+    if (row == -1) row = playlist->last_played_row();
+    if (row == -1) row = 0;
+  }
+  else {
+    offset_nanosec = static_cast<quint64>(std::max<qint64>(0, playlist->bookmark_position_ms()) * kNsecPerMsec);
+  }
+
+  PlayAt(row, pause, offset_nanosec, change, autoscroll, true);
 
 }
 
@@ -1149,7 +1207,7 @@ void Player::TrackAboutToEnd() {
 
 void Player::FatalError() {
   nb_errors_received_ = 0;
-  Stop();
+  StopKeepingBookmark();
 }
 
 void Player::ValidSongRequested(const QUrl &url) {
@@ -1180,6 +1238,51 @@ void Player::InvalidSongRequested(const QUrl &url) {
   }
 
   NextItem(EngineBase::TrackChangeType::Auto, Playlist::AutoScroll::Maybe);
+
+}
+
+void Player::SaveBookmark() {
+
+  const EngineBase::State state = engine_->state();
+  if (state != EngineBase::State::Playing && state != EngineBase::State::Paused) return;
+  if (!current_item_ || engine_->media_url() != current_item_->OriginalUrl()) return;
+
+  const bool seekable = engine_->length_nanosec() > 0;
+  SetPlayingBookmark(seekable ? engine_->position_nanosec() / kNsecPerMsec : 0);
+
+}
+
+void Player::SetPlayingBookmark(const qint64 position_ms) {
+
+  if (!current_item_) return;
+
+  Playlist *playlist = playlist_manager_->playlist(playing_playlist_id_);
+  if (!playlist) return;
+
+  const int row = playlist->row_of(current_item_);
+  if (row == -1) return;
+
+  playlist->SetBookmark(row, position_ms);
+
+}
+
+void Player::PlayPlaylistFromBookmark(const int playlist_id) {
+
+  if (!playlist_manager_->IsPlaylistOpen(playlist_id)) return;
+
+  const EngineBase::State state = engine_->state();
+  if (playlist_id == playlist_manager_->active_id() && (state == EngineBase::State::Playing || state == EngineBase::State::Paused)) return;
+
+  if (playlist_manager_->playlist(playlist_id)->rowCount() == 0) return;
+
+  play_requested_ = false;
+  pause_time_ = QDateTime();
+  play_offset_nanosec_ = 0;
+
+  SaveBookmark();
+  playlist_manager_->SetActivePlaylist(playlist_id);
+  playlist_manager_->SetCurrentPlaylist(playlist_id);
+  PlayActiveFromBookmark(false, 0, EngineBase::TrackChangeType::Manual, Playlist::AutoScroll::Always);
 
 }
 
