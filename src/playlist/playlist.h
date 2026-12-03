@@ -207,6 +207,11 @@ class Playlist : public QAbstractListModel {
   void SetFolders(const QStringList &folders);
   void RemoveFolder(const QString &folder);
 
+  bool SetBookmark(const int row, const qint64 position_ms);
+  int bookmark_row() const;
+  qint64 bookmark_position_ms() const { return bookmark_position_ms_; }
+  void ClearBookmark();
+
   int current_row() const;
   int last_played_row() const;
   void reset_last_played() { last_played_item_index_ = QPersistentModelIndex(); }
@@ -444,6 +449,9 @@ class Playlist : public QAbstractListModel {
   static FolderScanResult ScanFolders(const QStringList &folders, const QList<QUrl> &unscanned_urls);
   void ScanFoldersAsync(const QStringList &folders, const QList<QUrl> &unscanned_urls, const std::function<void(const FolderScanResult&)> &done);
   void InsertFolders(const QStringList &folders, const bool play_now, const bool enqueue, const bool enqueue_next, const bool signal);
+  bool BookmarkMatches(const PlaylistItemPtr &item) const;
+  bool SaveBookmark();
+  void MoveBookmarkBeforeRemoval(const int row, const int count);
   void ApplyFolderMerge(const QList<FolderPlaylistMerge::FileEntry> &scanned, const std::function<FolderPlaylistMerge::FileState(const QUrl&)> &state_of_unscanned, const bool enqueue, const bool enqueue_next, const bool signal);
 
  private Q_SLOTS:
@@ -544,6 +552,9 @@ class Playlist : public QAbstractListModel {
   quint64 save_generation_;
   QStringList folders_;
   quint64 folder_scan_generation_;
+  QUrl bookmark_url_;
+  qint64 bookmark_beginning_nanosec_;
+  qint64 bookmark_position_ms_;
 };
 
 #endif  // PLAYLIST_H

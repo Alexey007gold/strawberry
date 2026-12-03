@@ -215,7 +215,9 @@ Playlist::Playlist(const SharedPtr<TaskManager> task_manager,
       sort_order_(Qt::AscendingOrder),
       closed_(false),
       save_generation_(0),
-      folder_scan_generation_(0) {
+      folder_scan_generation_(0),
+      bookmark_beginning_nanosec_(0),
+      bookmark_position_ms_(-1) {
 
   undo_stack_->setUndoLimit(kUndoStackSize);
 
@@ -1238,6 +1240,93 @@ void Playlist::RemoveFolder(const QString &folder) {
 
 }
 
+bool Playlist::BookmarkMatches(const PlaylistItemPtr &item) const {
+
+  if (bookmark_url_.isEmpty()) return false;
+  const Song metadata = item->EffectiveMetadata();
+  return metadata.url() == bookmark_url_ && metadata.beginning_nanosec() == bookmark_beginning_nanosec_;
+
+}
+
+bool Playlist::SaveBookmark() {
+
+  if (!playlist_backend_) return false;
+  playlist_backend_->SavePlaylistBookmarkAsync(id_, bookmark_url_, bookmark_beginning_nanosec_, bookmark_position_ms_);
+  return true;
+
+}
+
+bool Playlist::SetBookmark(const int row, const qint64 position_ms) {
+
+  if (row < 0 || row >= items_.count()) return false;
+
+  const Song metadata = items_.at(row)->EffectiveMetadata();
+  const qint64 position = qMax<qint64>(0, position_ms);
+  if (metadata.url() == bookmark_url_ && metadata.beginning_nanosec() == bookmark_beginning_nanosec_ && position == bookmark_position_ms_) return false;
+
+  bookmark_url_ = metadata.url();
+  bookmark_beginning_nanosec_ = metadata.beginning_nanosec();
+  bookmark_position_ms_ = position;
+
+  return SaveBookmark();
+
+}
+
+int Playlist::bookmark_row() const {
+
+  if (bookmark_url_.isEmpty()) return -1;
+
+  for (int row = 0; row < items_.count(); ++row) {
+    if (BookmarkMatches(items_.at(row))) return row;
+  }
+
+  return -1;
+
+}
+
+void Playlist::ClearBookmark() {
+
+  if (bookmark_url_.isEmpty() && bookmark_position_ms_ == -1) return;
+
+  bookmark_url_.clear();
+  bookmark_beginning_nanosec_ = 0;
+  bookmark_position_ms_ = -1;
+
+  SaveBookmark();
+
+}
+
+void Playlist::MoveBookmarkBeforeRemoval(const int row, const int count) {
+
+  if (bookmark_url_.isEmpty()) return;
+
+  bool bookmarked_item_removed = false;
+  for (int i = row; i < row + count; ++i) {
+    if (BookmarkMatches(items_.at(i))) {
+      bookmarked_item_removed = true;
+      break;
+    }
+  }
+  if (!bookmarked_item_removed) return;
+
+  for (int i = 0; i < items_.count(); ++i) {
+    if ((i < row || i >= row + count) && BookmarkMatches(items_.at(i))) return;
+  }
+
+  const int replacement_row = row + count < items_.count() ? row + count : row - 1;
+  if (replacement_row < 0) {
+    ClearBookmark();
+    return;
+  }
+
+  const Song metadata = items_.at(replacement_row)->EffectiveMetadata();
+  bookmark_url_ = metadata.url();
+  bookmark_beginning_nanosec_ = metadata.beginning_nanosec();
+  bookmark_position_ms_ = 0;
+  SaveBookmark();
+
+}
+
 Playlist::FolderScanResult Playlist::ScanFolders(const QStringList &folders, const QList<QUrl> &unscanned_urls) {
 
   FolderScanResult result;
@@ -1369,6 +1458,7 @@ void Playlist::ApplyFolderMerge(const QList<FolderPlaylistMerge::FileEntry> &sca
   final_items.reserve(result.order.count());
   PlaylistItemPtrList added_items;
   PlaylistItemPtrList reload_items;
+  bool bookmark_renamed = false;
   for (const FolderPlaylistMerge::FileEntry &entry : result.order) {
     if (added_urls.contains(entry.url)) {
       const QString filename = entry.url.toLocalFile();
@@ -1387,6 +1477,10 @@ void Playlist::ApplyFolderMerge(const QList<FolderPlaylistMerge::FileEntry> &sca
     if (items_with_url.isEmpty()) continue;
     const PlaylistItemPtr item = items_with_url.takeFirst();
     if (old_url != entry.url) {
+      if (BookmarkMatches(item)) {
+        bookmark_url_ = entry.url;
+        bookmark_renamed = true;
+      }
       Song song = item->OriginalMetadata();
       song.set_url(entry.url);
       song.set_basefilename(QFileInfo(entry.url.toLocalFile()).fileName());
@@ -1404,6 +1498,8 @@ void Playlist::ApplyFolderMerge(const QList<FolderPlaylistMerge::FileEntry> &sca
   for (int row = 0; row < items_.count(); ++row) {
     if (!kept_items.contains(&*items_.at(row))) removed_rows << row;
   }
+
+  if (bookmark_renamed) SaveBookmark();
 
   if (!removed_rows.isEmpty()) {
     RemoveItemsWithoutUndo(removed_rows);
@@ -2421,6 +2517,10 @@ void Playlist::ItemsLoaded() {
 
   folders_ = playlist.folders;
 
+  bookmark_url_ = playlist.bookmark_url;
+  bookmark_beginning_nanosec_ = playlist.bookmark_url.isEmpty() ? 0 : playlist.bookmark_beginning_nanosec;
+  bookmark_position_ms_ = playlist.bookmark_url.isEmpty() ? -1 : playlist.bookmark_position_ms;
+
   // The newly loaded list of items might be shorter than it was before so look out for a bad last_played index
   last_played_item_index_ = playlist.last_played == -1 || playlist.last_played >= rowCount() ? QModelIndex() : index(playlist.last_played);
 
@@ -2541,6 +2641,8 @@ PlaylistItemPtrList Playlist::RemoveItemsWithoutUndo(const int row, const int co
   if (count <= 0 || row < 0 || row >= items_.size() || row + count > items_.size()) {
     return PlaylistItemPtrList();
   }
+
+  MoveBookmarkBeforeRemoval(row, count);
 
   // Keep the metadata of the current item if it's removed, so the next track on the same album can still be found.
   if (current_item_index_.isValid() && current_item_index_.row() >= row && current_item_index_.row() < row + count) {
@@ -2713,6 +2815,7 @@ void Playlist::Clear() {
 
   ++folder_scan_generation_;
   SetFolders(QStringList());
+  ClearBookmark();
 
   const int count = static_cast<int>(items_.count());
 

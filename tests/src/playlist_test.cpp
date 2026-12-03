@@ -310,6 +310,14 @@ class PlaylistTest : public ::testing::Test {
     return PlaylistItem::NewFromSong(song);
   }
 
+  static PlaylistItemPtrList MakeStreamItems(const QStringList &titles) {
+    PlaylistItemPtrList items;
+    for (const QString &title : titles) {
+      items << MakeStreamItem(title);
+    }
+    return items;
+  }
+
   static QString TitleAt(const Playlist &playlist, const int row) {
     return playlist.data(playlist.index(row, static_cast<int>(Playlist::Column::Title))).toString();
   }
@@ -3397,6 +3405,208 @@ TEST_F(PlaylistTest, ClearForgetsFolders) {
   playlist_.Clear();
 
   EXPECT_TRUE(playlist_.folders().isEmpty());
+
+}
+
+TEST_F(PlaylistTest, BookmarkSurvivesReorder) {
+
+  playlist_.InsertItems(MakeStreamItems(QStringList() << u"A"_s << u"B"_s << u"C"_s));
+  playlist_.SetBookmark(2, 5000);
+  ASSERT_EQ(2, playlist_.bookmark_row());
+
+  playlist_.undo_stack()->push(new PlaylistUndoCommandMoveItems(&playlist_, QList<int>() << 2, 0));
+
+  EXPECT_EQ(u"C"_s, TitleAt(playlist_, 0));
+  EXPECT_EQ(0, playlist_.bookmark_row());
+  EXPECT_EQ(5000, playlist_.bookmark_position_ms());
+
+}
+
+TEST_F(PlaylistTest, BookmarkMovesToNextOnRemoval) {
+
+  playlist_.InsertItems(MakeStreamItems(QStringList() << u"A"_s << u"B"_s << u"C"_s));
+  playlist_.SetBookmark(1, 7000);
+
+  ASSERT_TRUE(playlist_.removeRows(1, 1));
+
+  EXPECT_EQ(1, playlist_.bookmark_row());
+  EXPECT_EQ(u"C"_s, TitleAt(playlist_, playlist_.bookmark_row()));
+  EXPECT_EQ(0, playlist_.bookmark_position_ms());
+
+}
+
+TEST_F(PlaylistTest, BookmarkMovesToPreviousWhenLastRemoved) {
+
+  playlist_.InsertItems(MakeStreamItems(QStringList() << u"A"_s << u"B"_s << u"C"_s));
+  playlist_.SetBookmark(2, 7000);
+
+  ASSERT_TRUE(playlist_.removeRows(2, 1));
+
+  EXPECT_EQ(playlist_.rowCount() - 1, playlist_.bookmark_row());
+  EXPECT_EQ(u"B"_s, TitleAt(playlist_, playlist_.bookmark_row()));
+  EXPECT_EQ(0, playlist_.bookmark_position_ms());
+
+}
+
+TEST_F(PlaylistTest, BookmarkClearedWhenEmpty) {
+
+  playlist_.InsertItems(MakeStreamItems(QStringList() << u"A"_s << u"B"_s));
+  playlist_.SetBookmark(0, 7000);
+
+  ASSERT_TRUE(playlist_.removeRows(0, 2));
+
+  EXPECT_EQ(-1, playlist_.bookmark_row());
+  EXPECT_EQ(-1, playlist_.bookmark_position_ms());
+
+}
+
+TEST_F(PlaylistTest, BookmarkMovesWhenRemovedAmongScatteredRows) {
+
+  playlist_.InsertItems(MakeStreamItems(QStringList() << u"A"_s << u"B"_s << u"C"_s << u"D"_s << u"E"_s));
+  playlist_.SetBookmark(2, 7000);
+
+  QList<int> rows = QList<int>() << 2 << 3 << 0;
+  ASSERT_TRUE(CallRemoveRows(rows));
+
+  ASSERT_EQ(2, playlist_.rowCount());
+  EXPECT_EQ(u"E"_s, TitleAt(playlist_, playlist_.bookmark_row()));
+  EXPECT_EQ(0, playlist_.bookmark_position_ms());
+
+}
+
+TEST_F(PlaylistTest, BookmarkKeptWhenItemRemovedWhileDuplicateRemains) {
+
+  playlist_.InsertItems(MakeStreamItems(QStringList() << u"A"_s << u"B"_s << u"A"_s));
+  playlist_.SetBookmark(0, 7000);
+
+  ASSERT_TRUE(playlist_.removeRows(0, 1));
+
+  EXPECT_EQ(1, playlist_.bookmark_row());
+  EXPECT_EQ(7000, playlist_.bookmark_position_ms());
+
+}
+
+TEST_F(PlaylistTest, BookmarkIsNotWrittenWhenUnchanged) {
+
+  QTemporaryDir temp_dir;
+  ASSERT_TRUE(temp_dir.isValid());
+  SharedPtr<Database> database = std::make_shared<Database>(nullptr, nullptr, temp_dir.filePath(u"strawberry.db"_s));
+  SharedPtr<PlaylistBackend> playlist_backend = std::make_shared<PlaylistBackend>(database, tagreader_client_, nullptr);
+  const int playlist_id = playlist_backend->CreatePlaylist(u"Bookmarked"_s, QString());
+  ASSERT_NE(-1, playlist_id);
+
+  {
+    Playlist playlist(nullptr, nullptr, playlist_backend, nullptr, tagreader_client_, playlist_id);
+    WaitForRestoreFinished(&playlist);
+    playlist.InsertItems(MakeStreamItems(QStringList() << u"A"_s << u"B"_s));
+
+    EXPECT_TRUE(playlist.SetBookmark(1, 4000));
+    EXPECT_FALSE(playlist.SetBookmark(1, 4000));
+    EXPECT_TRUE(playlist.SetBookmark(1, 4500));
+    EXPECT_TRUE(playlist.SetBookmark(0, 4500));
+    EXPECT_FALSE(playlist.SetBookmark(5, 4500));
+  }
+
+  database->Close();
+
+}
+
+TEST_F(PlaylistTest, BookmarkFollowsRename) {
+
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"1.flac"_s), 100));
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"2.flac"_s), 200));
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"3.flac"_s), 300));
+
+  playlist_.InsertUrls(QList<QUrl>() << QUrl::fromLocalFile(dir.path()));
+  ASSERT_TRUE(WaitFor([this]() { return playlist_.rowCount() == 3; }));
+
+  playlist_.SetBookmark(2, 9000);
+  ASSERT_EQ(2, playlist_.bookmark_row());
+
+  ASSERT_TRUE(QFile::rename(dir.filePath(u"3.flac"_s), dir.filePath(u"renamed.flac"_s)));
+  ASSERT_TRUE(SetModificationTime(dir.filePath(u"renamed.flac"_s), 300));
+
+  QSignalSpy spy_refresh(&playlist_, &Playlist::RefreshFinished);
+  playlist_.Refresh();
+  ASSERT_TRUE(WaitFor([&spy_refresh]() { return spy_refresh.count() == 1; }));
+
+  ASSERT_EQ(QList<QUrl>() << FileUrl(dir.filePath(u"1.flac"_s)) << FileUrl(dir.filePath(u"2.flac"_s)) << FileUrl(dir.filePath(u"renamed.flac"_s)), RowUrls(playlist_));
+  EXPECT_EQ(2, playlist_.bookmark_row());
+  EXPECT_EQ(9000, playlist_.bookmark_position_ms());
+
+}
+
+TEST_F(PlaylistTest, BookmarkMovesWhenRefreshRemovesIt) {
+
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"1.flac"_s), 100));
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"2.flac"_s), 200));
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"3.flac"_s), 300));
+
+  playlist_.InsertUrls(QList<QUrl>() << QUrl::fromLocalFile(dir.path()));
+  ASSERT_TRUE(WaitFor([this]() { return playlist_.rowCount() == 3; }));
+
+  playlist_.SetBookmark(1, 9000);
+  ASSERT_TRUE(QFile::remove(dir.filePath(u"2.flac"_s)));
+
+  QSignalSpy spy_refresh(&playlist_, &Playlist::RefreshFinished);
+  playlist_.Refresh();
+  ASSERT_TRUE(WaitFor([&spy_refresh]() { return spy_refresh.count() == 1; }));
+
+  ASSERT_EQ(2, playlist_.rowCount());
+  EXPECT_EQ(FileUrl(dir.filePath(u"3.flac"_s)), playlist_.item_at(playlist_.bookmark_row())->EffectiveMetadata().url());
+  EXPECT_EQ(0, playlist_.bookmark_position_ms());
+
+}
+
+TEST_F(PlaylistTest, ClearForgetsBookmark) {
+
+  playlist_.InsertItems(MakeStreamItems(QStringList() << u"A"_s << u"B"_s));
+  playlist_.SetBookmark(1, 7000);
+
+  playlist_.Clear();
+
+  EXPECT_EQ(-1, playlist_.bookmark_row());
+  EXPECT_EQ(-1, playlist_.bookmark_position_ms());
+
+}
+
+TEST_F(PlaylistTest, BookmarkPersistsAcrossRestore) {
+
+  QTemporaryDir temp_dir;
+  ASSERT_TRUE(temp_dir.isValid());
+  SharedPtr<Database> database = std::make_shared<Database>(nullptr, nullptr, temp_dir.filePath(u"strawberry.db"_s));
+  SharedPtr<PlaylistBackend> playlist_backend = std::make_shared<PlaylistBackend>(database, tagreader_client_, nullptr);
+
+  const int playlist_id = playlist_backend->CreatePlaylist(u"Bookmarked"_s, QString());
+  ASSERT_NE(-1, playlist_id);
+  PlaylistItemSaveDataList items_save_data;
+  items_save_data << MakeStreamItem(u"One"_s)->CreateSaveData() << MakeStreamItem(u"Two"_s)->CreateSaveData() << MakeStreamItem(u"Three"_s)->CreateSaveData();
+  playlist_backend->SavePlaylist(playlist_id, items_save_data, -1, nullptr);
+
+  {
+    Playlist playlist(nullptr, nullptr, playlist_backend, nullptr, tagreader_client_, playlist_id);
+    WaitForRestoreFinished(&playlist);
+    ASSERT_EQ(3, playlist.rowCount());
+    EXPECT_EQ(-1, playlist.bookmark_row());
+    EXPECT_EQ(-1, playlist.bookmark_position_ms());
+
+    ASSERT_TRUE(playlist.SetBookmark(1, 12345));
+    ASSERT_TRUE(WaitFor([&playlist_backend, playlist_id]() { return playlist_backend->GetPlaylist(playlist_id).bookmark_position_ms == 12345; }));
+  }
+
+  {
+    Playlist playlist(nullptr, nullptr, playlist_backend, nullptr, tagreader_client_, playlist_id);
+    WaitForRestoreFinished(&playlist);
+    ASSERT_EQ(3, playlist.rowCount());
+    EXPECT_EQ(1, playlist.bookmark_row());
+    EXPECT_EQ(12345, playlist.bookmark_position_ms());
+  }
+
+  database->Close();
 
 }
 
