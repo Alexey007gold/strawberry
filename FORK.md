@@ -103,6 +103,42 @@ Three tests fail on the untouched tree, deterministically (they also fail when r
 
 `open build/strawberry.app` starts and stays running (verified with `pgrep -x strawberry` after 12 s). Playback of a local file was not verified interactively.
 
+## Package and install (this Mac only)
+
+Route: no `macdeployqt`, no bundled GStreamer. The app is built with `USE_BUNDLE=ON`, but `build/strawberry.app` links Homebrew libraries by absolute `/opt/homebrew` paths, so it runs only on this Mac and only while the Homebrew formulas stay installed (qt, gstreamer, glib, taglib, icu4c@79, openssl, fftw, libebur128, libcdio, uchardet).
+
+Runtime GStreamer: `GstStartup::SetEnvironment` looks for `Contents/PlugIns/gstreamer` and `Contents/PlugIns/gst-plugin-scanner`. They are absent, so it only logs errors and leaves `GST_PLUGIN_SCANNER` and `GST_PLUGIN_SYSTEM_PATH` unset. Homebrew's libgstreamer then uses its compiled-in plugin path and scanner, and the registry (`gst-registry-<version>-bin` in the database directory) lists plugins from `/opt/homebrew/Cellar/gstreamer/...`. `/opt/homebrew/bin/gst-inspect-1.0` finds `playbin`, `osxaudiosink`, `decodebin`, `flacparse` and `mpegaudioparse`. Actual audio output was not tested.
+
+A `macdeployqt` run with every GStreamer plugin passed as `-executable` did not finish in 10 minutes and was abandoned.
+
+Steps used:
+
+```
+cmake --build build
+CPATH=/opt/homebrew/include cmake --build build --target build_tests
+cp -R build/strawberry.app /tmp/Strawberry.app.stage
+codesign --force --deep -s - /tmp/Strawberry.app.stage
+cp -R /tmp/Strawberry.app.stage /Applications/Strawberry.app
+```
+
+Database: `~/Library/Application Support/strawberry/strawberry/strawberry.db`. Backup of the whole directory (made before the first launch of the fork, schema version 31): `~/Library/Application Support/strawberry.bak-2026-12-03`. After the first launch the database reported schema version 32 and the `playlists` table had `folders`, `bookmark_url`, `bookmark_beginning_nanosec` and `bookmark_position_ms`.
+
+To roll back: quit the app, delete `/Applications/Strawberry.app`, and restore the database directory from the backup.
+
+Full suite on the final tree: 118 tests, 115 passed; the only failures are the three known baseline ones.
+
+## Manual acceptance checklist
+
+Not run by an agent (needs clicking in the UI). Use a scratch copy of a real folder.
+
+1. Drop a folder on the empty tab bar: a new tab named after it appears, oldest file first.
+2. Drag one item to the top; add a new file in the folder; Refresh: the new file sits next to its closest older file, the moved item is untouched.
+3. Delete a file on disk; Refresh: it is gone. Delete a row in the playlist; Refresh: it is back.
+4. Play 40 s, quit, relaunch, double-click the tab: it resumes at about 40 s. Repeat with a second playlist and switch between them.
+5. Delete the next file on disk while playing; let the track end: the missing one disappears, the following one plays.
+6. Put a folder on a USB stick, add it, eject the stick, Refresh and press Next: nothing is removed, a message is shown.
+7. Add a folder with 2000 or more files; Refresh: the window stays responsive.
+
 ## Upstream merges
 
 ### Schema number collision
