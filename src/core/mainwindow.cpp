@@ -1815,8 +1815,7 @@ void MainWindow::PlaylistDoubleClick(const QModelIndex &idx) {
 
   switch (doubleclick_playlist_addmode_) {
     case BehaviourSettings::PlaylistAddBehaviour::Play:{
-      const Playlist *playlist = app_->playlist_manager()->current();
-      const quint64 offset_nanosec = source_idx.row() == playlist->bookmark_row() ? static_cast<quint64>(std::max<qint64>(0, playlist->bookmark_position_ms()) * kNsecPerMsec) : 0;
+      const quint64 offset_nanosec = app_->player()->ResumeOffsetNanosecFor(app_->playlist_manager()->current(), source_idx.row());
       app_->playlist_manager()->SetActiveToCurrent();
       app_->player()->PlayAt(source_idx.row(), false, offset_nanosec, EngineBase::TrackChangeType::Manual, Playlist::AutoScroll::Never, true, true);
       break;

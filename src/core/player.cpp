@@ -588,7 +588,11 @@ bool Player::HandleStopAfter(const Playlist::AutoScroll autoscroll) {
     const int next_row = playlist_manager_->active()->next_row();
     if (next_row != -1) {
       playlist_manager_->active()->set_current_row(next_row, autoscroll, true);
-      playlist_manager_->active()->SetBookmark(next_row, 0);
+    }
+
+    Playlist *playing_playlist = playlist_manager_->playlist(playing_playlist_id_);
+    if (next_row != -1 && playing_playlist && playing_playlist == playlist_manager_->active()) {
+      playing_playlist->SetBookmark(next_row, 0);
     }
     else {
       SetPlayingBookmark(0);
@@ -1241,28 +1245,38 @@ void Player::InvalidSongRequested(const QUrl &url) {
 
 }
 
-void Player::SaveBookmark() {
+bool Player::SaveBookmark() {
 
   const EngineBase::State state = engine_->state();
-  if (state != EngineBase::State::Playing && state != EngineBase::State::Paused) return;
-  if (!current_item_ || engine_->media_url() != current_item_->OriginalUrl()) return;
+  if (state != EngineBase::State::Playing && state != EngineBase::State::Paused) return false;
+  if (!current_item_ || engine_->media_url() != current_item_->OriginalUrl()) return false;
 
   const bool seekable = engine_->length_nanosec() > 0;
-  SetPlayingBookmark(seekable ? engine_->position_nanosec() / kNsecPerMsec : 0);
+  return SetPlayingBookmark(seekable ? engine_->position_nanosec() / kNsecPerMsec : 0);
 
 }
 
-void Player::SetPlayingBookmark(const qint64 position_ms) {
+bool Player::SetPlayingBookmark(const qint64 position_ms) {
 
-  if (!current_item_) return;
+  if (!current_item_) return false;
 
   Playlist *playlist = playlist_manager_->playlist(playing_playlist_id_);
-  if (!playlist) return;
+  if (!playlist) return false;
 
   const int row = playlist->row_of(current_item_);
-  if (row == -1) return;
+  if (row == -1) return false;
 
-  playlist->SetBookmark(row, position_ms);
+  return playlist->SetBookmark(row, position_ms);
+
+}
+
+quint64 Player::ResumeOffsetNanosecFor(const Playlist *playlist, const int row) {
+
+  if (playlist->id() == playing_playlist_id_) SaveBookmark();
+
+  if (row != playlist->bookmark_row()) return 0;
+
+  return static_cast<quint64>(std::max<qint64>(0, playlist->bookmark_position_ms()) * kNsecPerMsec);
 
 }
 

@@ -686,9 +686,80 @@ TEST_F(PlayerTest, PeriodicSaveOnlyWhilePlaying) {
   EXPECT_FALSE(BookmarkTimer()->isActive());
   EXPECT_EQ(8000, playlist->bookmark_position_ms());
 
+  EXPECT_FALSE(player_->SaveBookmark());
+  EXPECT_FALSE(playlist_manager_->active()->SetBookmark(0, 8000));
+
+}
+
+TEST_F(PlayerTest, SaveBookmarkQueuesWriteOnlyWhenChanged) {
+
+  SharedPtr<TestEngine> engine = UseTestEngine();
+  ActivateNewFilePlaylist(u"A"_s);
+  PlayRow(0);
+  engine->position_nanosec_ = 3'000'000'000LL;
+
+  EXPECT_TRUE(player_->SaveBookmark());
+  EXPECT_FALSE(player_->SaveBookmark());
+
+}
+
+TEST_F(PlayerTest, ResumeOffsetUsesLivePositionForPlayingBookmarkedTrack) {
+
+  SharedPtr<TestEngine> engine = UseTestEngine();
+  Playlist *playlist = ActivateNewFilePlaylist(u"A"_s);
+  PlayRow(1);
+  engine->position_nanosec_ = 10'000'000'000LL;
+  player_->SaveBookmark();
+  engine->position_nanosec_ = 13'000'000'000LL;
+
+  EXPECT_EQ(13000ULL * 1000000ULL, player_->ResumeOffsetNanosecFor(playlist, 1));
+
+  player_->Pause();
+  engine->position_nanosec_ = 14'000'000'000LL;
+
+  EXPECT_EQ(14000ULL * 1000000ULL, player_->ResumeOffsetNanosecFor(playlist, 1));
+
+}
+
+TEST_F(PlayerTest, ResumeOffsetForOtherRowIsZero) {
+
+  SharedPtr<TestEngine> engine = UseTestEngine();
+  Playlist *playlist = ActivateNewFilePlaylist(u"A"_s);
+  PlayRow(1);
+  engine->position_nanosec_ = 10'000'000'000LL;
+
+  EXPECT_EQ(0ULL, player_->ResumeOffsetNanosecFor(playlist, 2));
+
+}
+
+TEST_F(PlayerTest, ResumeOffsetUsesStoredBookmarkOfOtherPlaylist) {
+
+  SharedPtr<TestEngine> engine = UseTestEngine();
+  ActivateNewFilePlaylist(u"A"_s);
+  Playlist *playlist_b = NewFilePlaylist(u"B"_s);
+  playlist_b->SetBookmark(2, 20000);
+  PlayRow(0);
+  engine->position_nanosec_ = 10'000'000'000LL;
+
+  EXPECT_EQ(20000ULL * 1000000ULL, player_->ResumeOffsetNanosecFor(playlist_b, 2));
+  EXPECT_EQ(0ULL, player_->ResumeOffsetNanosecFor(playlist_b, 1));
+
+}
+
+TEST_F(PlayerTest, StopAfterCurrentMovesBookmarkToNextAtZero) {
+
+  SharedPtr<TestEngine> engine = UseTestEngine();
+  Playlist *playlist = ActivateNewFilePlaylist(u"A"_s);
+  PlayRow(0);
+  player_->StopAfterCurrent();
+  engine->position_nanosec_ = 599'000'000'000LL;
   player_->SaveBookmark();
 
-  EXPECT_FALSE(playlist_manager_->active()->SetBookmark(0, 8000));
+  TrackEnded();
+
+  EXPECT_FALSE(player_->GetCurrentItem());
+  EXPECT_EQ(1, playlist->bookmark_row());
+  EXPECT_EQ(0, playlist->bookmark_position_ms());
 
 }
 
