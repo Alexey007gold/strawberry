@@ -109,22 +109,6 @@ void GlobalShortcutsBackendMacOS::DoUnregister() {
 
 }
 
-void GlobalShortcutsBackendMacOS::MacMediaKeyPressed(const int key) {
-
-  switch (key) {
-    case NX_KEYTYPE_PLAY:
-      KeyPressed(Qt::Key_MediaPlay);
-      break;
-    case NX_KEYTYPE_FAST:
-      KeyPressed(Qt::Key_MediaNext);
-      break;
-    case NX_KEYTYPE_REWIND:
-      KeyPressed(Qt::Key_MediaPrevious);
-      break;
-  }
-
-}
-
 bool GlobalShortcutsBackendMacOS::KeyPressed(const QKeySequence &sequence) {
 
   if (sequence.isEmpty()) {

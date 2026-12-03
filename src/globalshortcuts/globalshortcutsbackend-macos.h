@@ -47,7 +47,6 @@ class GlobalShortcutsBackendMacOS : public GlobalShortcutsBackend {
   static bool IsAccessibilityEnabled();
   static void ShowAccessibilityDialog();
 
-  void MacMediaKeyPressed(const int key);
 
  protected:
   bool DoRegister() override;
