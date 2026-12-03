@@ -165,7 +165,7 @@ class Player : public PlayerInterface {
   void StopKeepingBookmark(const bool stop_after = false);
   void PlayActiveFromBookmark(const bool pause, const quint64 fallback_offset_nanosec, const EngineBase::TrackChangeFlags change, const Playlist::AutoScroll autoscroll);
   void PlayAtInDirection(const int index, const bool pause, const quint64 offset_nanosec, EngineBase::TrackChangeFlags change, const Playlist::AutoScroll autoscroll, const bool reshuffle, const bool force_inform, const bool backwards);
-  std::optional<int> RowSkippingMissingFiles(const int index, const bool backwards, const bool ignore_repeat_track);
+  std::optional<int> RowSkippingMissingFiles(const int index, const bool backwards, const EngineBase::TrackChangeFlags change);
   bool HandleMissingCurrentFile(const QUrl &url);
   void StopUnreachable(const QUrl &url, const QStringList &folders);
 

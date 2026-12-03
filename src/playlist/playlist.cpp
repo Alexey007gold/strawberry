@@ -1300,16 +1300,14 @@ FolderPlaylistMerge::FileState Playlist::FileStateAt(const int row) const {
 
   if (!has_item_at(row)) return FolderPlaylistMerge::FileState::Present;
 
-  const QUrl url = items_.at(row)->OriginalUrl();
-  if (!url.isLocalFile() || QFileInfo::exists(url.toLocalFile())) return FolderPlaylistMerge::FileState::Present;
-
-  return FolderScanner::StateOf(url, folders_);
+  return FolderScanner::StateOf(items_.at(row)->OriginalUrl(), folders_);
 
 }
 
 void Playlist::RemoveMissingItem(const int row) {
 
   RemoveItemsWithoutUndo(row, 1);
+  undo_stack_->clear();
 
 }
 

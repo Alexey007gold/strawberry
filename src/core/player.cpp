@@ -922,7 +922,7 @@ void Player::PlayAtInDirection(const int index, const bool pause, const quint64 
   if (reshuffle) active_playlist->ReshuffleIndices();
 
   const PlaylistItemPtr requested_item = active_playlist->has_item_at(index) ? active_playlist->item_at(index) : PlaylistItemPtr();
-  const std::optional<int> row = RowSkippingMissingFiles(index, backwards, change & EngineBase::TrackChangeType::Manual);
+  const std::optional<int> row = RowSkippingMissingFiles(index, backwards, change);
   if (!row) return;
 
   const bool skipped_requested_item = requested_item && active_playlist->row_of(requested_item) != *row;
@@ -1273,9 +1273,10 @@ void Player::InvalidSongRequested(const QUrl &url) {
 
 }
 
-std::optional<int> Player::RowSkippingMissingFiles(const int index, const bool backwards, const bool ignore_repeat_track) {
+std::optional<int> Player::RowSkippingMissingFiles(const int index, const bool backwards, const EngineBase::TrackChangeFlags change) {
 
   Playlist *playlist = playlist_manager_->active();
+  const bool ignore_repeat_track = change & EngineBase::TrackChangeType::Manual;
   const int max_removals = playlist->rowCount();
   int removals = 0;
   int row = index;
@@ -1297,7 +1298,17 @@ std::optional<int> Player::RowSkippingMissingFiles(const int index, const bool b
 
   if (removals == 0) return row;
 
-  StopKeepingBookmark();
+  if (!backwards) {
+    playlist->reset_last_played();
+    Q_EMIT PlaylistFinished();
+  }
+  if (change & EngineBase::TrackChangeType::Auto) {
+    SetPlayingBookmark(0);
+    StopKeepingBookmark();
+  }
+  else {
+    Stop();
+  }
   return std::nullopt;
 
 }
