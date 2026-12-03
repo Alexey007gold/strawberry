@@ -93,6 +93,13 @@ bool Initialize(QString &error) {
   }
 #endif
 
+#ifdef Q_OS_MACOS
+  if (GstPluginFeature *mpg123audiodec = gst_registry_lookup_feature(gst_registry_get(), "mpg123audiodec")) {
+    gst_plugin_feature_set_rank(mpg123audiodec, GST_RANK_NONE);
+    gst_object_unref(mpg123audiodec);
+  }
+#endif
+
   return true;
 
 }
