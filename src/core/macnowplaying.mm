@@ -35,13 +35,13 @@ NSImage *ToNSImage(const QImage &image) {
 
 }
 
-MacNowPlaying::MacNowPlaying(SharedPtr<Player> player, QObject *parent) : QObject(parent), player_(player) {
+MacNowPlaying::MacNowPlaying(SharedPtr<Player> player, QObject *parent) : QObject(parent), player_(player), playing_(false) {
 
   RegisterCommands();
 
-  QObject::connect(&*player_, &Player::Playing, this, &MacNowPlaying::PublishPlaybackState);
-  QObject::connect(&*player_, &Player::Paused, this, &MacNowPlaying::PublishPlaybackState);
-  QObject::connect(&*player_, &Player::Resumed, this, &MacNowPlaying::PublishPlaybackState);
+  QObject::connect(&*player_, &Player::Playing, this, &MacNowPlaying::MarkPlaying);
+  QObject::connect(&*player_, &Player::Resumed, this, &MacNowPlaying::MarkPlaying);
+  QObject::connect(&*player_, &Player::Paused, this, &MacNowPlaying::MarkPaused);
   QObject::connect(&*player_, &Player::Seeked, this, &MacNowPlaying::Seeked);
   QObject::connect(&*player_, &Player::Stopped, this, &MacNowPlaying::Clear);
 
@@ -166,6 +166,20 @@ void MacNowPlaying::PublishTrack() {
 
 }
 
+void MacNowPlaying::MarkPlaying() {
+
+  playing_ = true;
+  PublishPlaybackState();
+
+}
+
+void MacNowPlaying::MarkPaused() {
+
+  playing_ = false;
+  PublishPlaybackState();
+
+}
+
 void MacNowPlaying::PublishPlaybackState() {
 
   PublishPlaybackStateAt(static_cast<double>(qMax(0LL, player_->engine()->position_nanosec() - song_.beginning_nanosec())) / static_cast<double>(kNsecPerSec));
@@ -181,12 +195,10 @@ void MacNowPlaying::Seeked(const qint64 microseconds) {
 void MacNowPlaying::PublishPlaybackStateAt(const double elapsed) {
 
   MPNowPlayingInfoCenter *center = [MPNowPlayingInfoCenter defaultCenter];
-  const EngineBase::State state = player_->engine()->state();
-  const bool playing = state == EngineBase::State::Playing;
-  const bool active = playing || state == EngineBase::State::Paused;
+  const bool playing = playing_;
 
   if (!center.nowPlayingInfo) {
-    if (!active || !song_.is_valid()) return;
+    if (!song_.is_valid()) return;
     PublishTrack();
     return;
   }
@@ -202,6 +214,8 @@ void MacNowPlaying::PublishPlaybackStateAt(const double elapsed) {
 }
 
 void MacNowPlaying::Clear() {
+
+  playing_ = false;
 
   MPNowPlayingInfoCenter *center = [MPNowPlayingInfoCenter defaultCenter];
   center.nowPlayingInfo = nil;
