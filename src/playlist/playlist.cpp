@@ -38,7 +38,9 @@
 #include <QIODevice>
 #include <QDataStream>
 #include <QBuffer>
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QList>
 #include <QMap>
 #include <QHash>
@@ -79,6 +81,8 @@
 #include "playlistsequence.h"
 #include "playlistbackend.h"
 #include "playlistfilter.h"
+#include "folderplaylistmerge.h"
+#include "folderscanner.h"
 #include "playlistitemmimedata.h"
 #include "playlistrowsmimedata.h"
 #include "songloaderinserter.h"
@@ -210,7 +214,8 @@ Playlist::Playlist(const SharedPtr<TaskManager> task_manager,
       sort_column_(Column::Title),
       sort_order_(Qt::AscendingOrder),
       closed_(false),
-      save_generation_(0) {
+      save_generation_(0),
+      folder_scan_generation_(0) {
 
   undo_stack_->setUndoLimit(kUndoStackSize);
 
@@ -1189,10 +1194,233 @@ bool Playlist::IsDraggedFromThisPlaylist(const QMimeData *data) const {
 
 void Playlist::InsertUrls(const QList<QUrl> &urls, const int pos, const bool play_now, const bool enqueue, const bool enqueue_next, const bool signal) {
 
-  SongLoaderInserter *inserter = new SongLoaderInserter(task_manager_, tagreader_client_, url_handlers_, collection_backend_);
-  QObject::connect(inserter, &SongLoaderInserter::Error, this, &Playlist::Error);
+  QStringList folders;
+  QList<QUrl> other_urls;
+  for (const QUrl &url : urls) {
+    if (url.isLocalFile() && QFileInfo(url.toLocalFile()).isDir()) {
+      folders << url.toLocalFile();
+    }
+    else {
+      other_urls << url;
+    }
+  }
 
-  inserter->Load(this, pos, play_now, enqueue, enqueue_next, urls, signal);
+  if (!other_urls.isEmpty()) {
+    SongLoaderInserter *inserter = new SongLoaderInserter(task_manager_, tagreader_client_, url_handlers_, collection_backend_);
+    QObject::connect(inserter, &SongLoaderInserter::Error, this, &Playlist::Error);
+    inserter->Load(this, pos, play_now, enqueue, enqueue_next, other_urls, signal);
+  }
+
+  if (!folders.isEmpty()) {
+    InsertFolders(folders, play_now && other_urls.isEmpty(), enqueue, enqueue_next, signal);
+  }
+
+}
+
+struct Playlist::FolderScanResult {
+  QList<FolderPlaylistMerge::FileEntry> scanned;
+  QStringList unreachable;
+  QHash<QUrl, FolderPlaylistMerge::FileState> states;
+};
+
+void Playlist::SetFolders(const QStringList &folders) {
+
+  folders_ = folders;
+  if (playlist_backend_) {
+    playlist_backend_->SavePlaylistFoldersAsync(id_, folders_);
+  }
+
+}
+
+void Playlist::RemoveFolder(const QString &folder) {
+
+  SetFolders(FolderScanner::RemoveFolder(folders_, folder));
+
+}
+
+Playlist::FolderScanResult Playlist::ScanFolders(const QStringList &folders, const QList<QUrl> &unscanned_urls) {
+
+  FolderScanResult result;
+  QSet<QUrl> scanned_urls;
+  for (const QString &folder : folders) {
+    if (!FolderScanner::IsReachable(folder)) {
+      result.unreachable << folder;
+      continue;
+    }
+    const QList<FolderPlaylistMerge::FileEntry> entries = FolderScanner::Scan(folder);
+    for (const FolderPlaylistMerge::FileEntry &entry : entries) {
+      if (scanned_urls.contains(entry.url)) continue;
+      scanned_urls.insert(entry.url);
+      result.scanned << entry;
+    }
+  }
+
+  const auto is_under_unreachable_folder = [&result](const QString &path) {
+    return std::any_of(result.unreachable.cbegin(), result.unreachable.cend(), [&path](const QString &folder) {
+      return path == folder || path.startsWith(folder.endsWith(u'/') ? folder : folder + u'/');
+    });
+  };
+
+  for (const QUrl &url : unscanned_urls) {
+    if (!url.isLocalFile() || scanned_urls.contains(url) || result.states.contains(url)) continue;
+    const QString path = QDir::cleanPath(url.toLocalFile());
+    result.states.insert(url, is_under_unreachable_folder(path) ? FolderPlaylistMerge::FileState::Unreachable : FolderScanner::StateOf(url, folders));
+  }
+
+  return result;
+
+}
+
+void Playlist::ScanFoldersAsync(const QStringList &folders, const QList<QUrl> &unscanned_urls, const std::function<void(const FolderScanResult&)> &done) {
+
+  const quint64 generation = folder_scan_generation_;
+  QFutureWatcher<FolderScanResult> *watcher = new QFutureWatcher<FolderScanResult>(this);
+  QObject::connect(watcher, &QFutureWatcher<FolderScanResult>::finished, this, [this, watcher, generation, done]() {
+    const FolderScanResult result = watcher->result();
+    watcher->deleteLater();
+    if (generation != folder_scan_generation_) return;
+    if (restoring_ && !cancel_restore_) {
+      QObject::connect(this, &Playlist::RestoreDone, this, [this, generation, result, done]() {
+        if (generation == folder_scan_generation_) done(result);
+      }, Qt::SingleShotConnection);
+      return;
+    }
+    done(result);
+  });
+  watcher->setFuture(QtConcurrent::run(&Playlist::ScanFolders, folders, unscanned_urls));
+
+}
+
+void Playlist::InsertFolders(const QStringList &folders, const bool play_now, const bool enqueue, const bool enqueue_next, const bool signal) {
+
+  ScanFoldersAsync(folders, QList<QUrl>(), [this, folders, play_now, enqueue, enqueue_next, signal](const FolderScanResult &result) {
+    QStringList remembered_folders = folders_;
+    for (const QString &folder : folders) {
+      remembered_folders = FolderScanner::AddFolder(remembered_folders, folder);
+    }
+    SetFolders(remembered_folders);
+    ApplyFolderMerge(result.scanned, [](const QUrl&) { return FolderPlaylistMerge::FileState::Present; }, enqueue, enqueue_next, signal);
+    if (!play_now) return;
+    QSet<QUrl> scanned_urls;
+    for (const FolderPlaylistMerge::FileEntry &entry : result.scanned) {
+      scanned_urls.insert(entry.url);
+    }
+    for (int row = 0; row < items_.count(); ++row) {
+      if (scanned_urls.contains(items_.at(row)->EffectiveMetadata().url())) {
+        Q_EMIT PlayRequested(index(row, 0), AutoScroll::Maybe);
+        return;
+      }
+    }
+  });
+
+}
+
+void Playlist::Refresh() {
+
+  if (restoring_ && !cancel_restore_) {
+    QObject::connect(this, &Playlist::RestoreDone, this, &Playlist::Refresh, static_cast<Qt::ConnectionType>(Qt::SingleShotConnection | Qt::UniqueConnection));
+    return;
+  }
+
+  QList<QUrl> unscanned_urls;
+  unscanned_urls.reserve(items_.count());
+  for (const PlaylistItemPtr &item : std::as_const(items_)) {
+    unscanned_urls << item->EffectiveMetadata().url();
+  }
+
+  ScanFoldersAsync(folders_, unscanned_urls, [this](const FolderScanResult &result) {
+    const auto state_of_unscanned = [&result](const QUrl &url) {
+      return result.states.value(url, FolderPlaylistMerge::FileState::Present);
+    };
+    ApplyFolderMerge(result.scanned, state_of_unscanned, false, false, false);
+    if (!result.unreachable.isEmpty()) {
+      Q_EMIT Error(tr("Skipped unreachable folder(s): %1").arg(result.unreachable.join(", "_L1)));
+    }
+    Q_EMIT RefreshFinished(result.unreachable);
+  });
+
+}
+
+void Playlist::ApplyFolderMerge(const QList<FolderPlaylistMerge::FileEntry> &scanned, const std::function<FolderPlaylistMerge::FileState(const QUrl&)> &state_of_unscanned, const bool enqueue, const bool enqueue_next, const bool signal) {
+
+  QList<FolderPlaylistMerge::FileEntry> existing;
+  existing.reserve(items_.count());
+  QHash<QUrl, PlaylistItemPtrList> items_by_url;
+  for (const PlaylistItemPtr &item : std::as_const(items_)) {
+    const Song metadata = item->EffectiveMetadata();
+    FolderPlaylistMerge::FileEntry entry;
+    entry.url = metadata.url();
+    entry.size = metadata.filesize();
+    entry.mtime = metadata.mtime();
+    existing << entry;
+    items_by_url[entry.url] << item;
+  }
+
+  const FolderPlaylistMerge::Result result = FolderPlaylistMerge::Merge(existing, scanned, state_of_unscanned);
+  if (result.added.isEmpty() && result.removed.isEmpty() && result.renamed.isEmpty()) return;
+
+  const QSet<QUrl> added_urls(result.added.cbegin(), result.added.cend());
+  QHash<QUrl, QUrl> old_urls_of_renamed;
+  for (const QPair<QUrl, QUrl> &renamed : result.renamed) {
+    old_urls_of_renamed.insert(renamed.second, renamed.first);
+  }
+
+  PlaylistItemPtrList final_items;
+  final_items.reserve(result.order.count());
+  PlaylistItemPtrList added_items;
+  PlaylistItemPtrList reload_items;
+  for (const FolderPlaylistMerge::FileEntry &entry : result.order) {
+    if (added_urls.contains(entry.url)) {
+      const QString filename = entry.url.toLocalFile();
+      Song song;
+      song.InitFromFilePartial(filename, QFileInfo(filename));
+      song.set_filesize(entry.size);
+      song.set_mtime(entry.mtime);
+      const PlaylistItemPtr item = make_shared<SongPlaylistItem>(song, signal);
+      final_items << item;
+      added_items << item;
+      reload_items << item;
+      continue;
+    }
+    const QUrl old_url = old_urls_of_renamed.value(entry.url, entry.url);
+    PlaylistItemPtrList &items_with_url = items_by_url[old_url];
+    if (items_with_url.isEmpty()) continue;
+    const PlaylistItemPtr item = items_with_url.takeFirst();
+    if (old_url != entry.url) {
+      Song song = item->OriginalMetadata();
+      song.set_url(entry.url);
+      song.set_basefilename(QFileInfo(entry.url.toLocalFile()).fileName());
+      item->SetOriginalMetadata(song);
+      reload_items << item;
+    }
+    final_items << item;
+  }
+
+  QSet<const PlaylistItem*> kept_items;
+  for (const PlaylistItemPtr &item : std::as_const(final_items)) {
+    kept_items.insert(&*item);
+  }
+  QList<int> removed_rows;
+  for (int row = 0; row < items_.count(); ++row) {
+    if (!kept_items.contains(&*items_.at(row))) removed_rows << row;
+  }
+
+  if (!removed_rows.isEmpty()) {
+    RemoveItemsWithoutUndo(removed_rows);
+  }
+  InsertItemsWithoutUndo(added_items, -1, enqueue, enqueue_next);
+  ReOrderWithoutUndo(final_items);
+  undo_stack_->clear();
+
+  const QHash<const PlaylistItem*, int> rows_of_items = FirstRowsOfItems(items_);
+  QList<int> reload_rows;
+  reload_rows.reserve(reload_items.count());
+  for (const PlaylistItemPtr &item : std::as_const(reload_items)) {
+    reload_rows << rows_of_items.value(&*item);
+  }
+  ReloadItems(reload_rows);
+
+  ScheduleSave();
 
 }
 
@@ -2191,6 +2419,8 @@ void Playlist::ItemsLoaded() {
 
   const PlaylistBackend::Playlist playlist = playlist_backend_->GetPlaylist(id_);
 
+  folders_ = playlist.folders;
+
   // The newly loaded list of items might be shorter than it was before so look out for a bad last_played index
   last_played_item_index_ = playlist.last_played == -1 || playlist.last_played >= rowCount() ? QModelIndex() : index(playlist.last_played);
 
@@ -2480,6 +2710,9 @@ void Playlist::Clear() {
 
   // URLs and smart playlists still being loaded are not inserted in the cleared playlist.
   Q_EMIT PendingInsertsCancelled();
+
+  ++folder_scan_generation_;
+  SetFolders(QStringList());
 
   const int count = static_cast<int>(items_.count());
 

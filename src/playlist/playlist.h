@@ -24,6 +24,8 @@
 
 #include "config.h"
 
+#include <functional>
+
 #include <QtGlobal>
 #include <QObject>
 #include <QAbstractItemModel>
@@ -51,6 +53,7 @@
 #include "covermanager/albumcoverloaderresult.h"
 #include "playlistitem.h"
 #include "playlistsequence.h"
+#include "folderplaylistmerge.h"
 #include "smartplaylists/playlistgenerator_fwd.h"
 #include <streaming/streamingservice.h>
 
@@ -200,6 +203,10 @@ class Playlist : public QAbstractListModel {
   quint64 save_generation() const { return save_generation_; }
   void set_favorite(const bool favorite) { favorite_ = favorite; }
 
+  const QStringList &folders() const { return folders_; }
+  void SetFolders(const QStringList &folders);
+  void RemoveFolder(const QString &folder);
+
   int current_row() const;
   int last_played_row() const;
   void reset_last_played() { last_played_item_index_ = QPersistentModelIndex(); }
@@ -337,6 +344,7 @@ class Playlist : public QAbstractListModel {
   void UpdateItems(SongList songs);
 
   void Clear();
+  void Refresh();
   void RemoveDuplicateSongs();
   void RemoveUnavailableSongs();
   void Shuffle();
@@ -374,6 +382,8 @@ class Playlist : public QAbstractListModel {
   void SortStateChanged(const bool is_sorted, const Playlist::Column column, const Qt::SortOrder sort_order);
 
   void Error(QString message);
+
+  void RefreshFinished(const QStringList &skipped_folders);
 
   // Signals that the queue has changed, meaning that the remaining queued items should update their position.
   void QueueChanged();
@@ -429,6 +439,12 @@ class Playlist : public QAbstractListModel {
   // Shows the edited song, and writes the edited value to the file, see SaveColumnValue().
   // EditingFinished() is emitted for an edit in the playlist, not when the values are set from elsewhere.
   void SaveItem(const QModelIndex &idx, PlaylistItemPtr item, const Column column, const QVariant &value, const Song &song, const Song &pre_edit_metadata, const bool editing_finished);
+
+  struct FolderScanResult;
+  static FolderScanResult ScanFolders(const QStringList &folders, const QList<QUrl> &unscanned_urls);
+  void ScanFoldersAsync(const QStringList &folders, const QList<QUrl> &unscanned_urls, const std::function<void(const FolderScanResult&)> &done);
+  void InsertFolders(const QStringList &folders, const bool play_now, const bool enqueue, const bool enqueue_next, const bool signal);
+  void ApplyFolderMerge(const QList<FolderPlaylistMerge::FileEntry> &scanned, const std::function<FolderPlaylistMerge::FileState(const QUrl&)> &state_of_unscanned, const bool enqueue, const bool enqueue_next, const bool signal);
 
  private Q_SLOTS:
   void TracksAboutToBeDequeued(const QModelIndex &idx, const int begin, const int end);
@@ -526,6 +542,8 @@ class Playlist : public QAbstractListModel {
   Qt::SortOrder sort_order_;
   bool closed_;
   quint64 save_generation_;
+  QStringList folders_;
+  quint64 folder_scan_generation_;
 };
 
 #endif  // PLAYLIST_H

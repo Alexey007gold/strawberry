@@ -34,6 +34,7 @@
 #include "collection/collectionplaylistitem.h"
 #include "playlist/playlist.h"
 #include "playlist/playlistbackend.h"
+#include "playlist/playlistundocommandmoveitems.h"
 #include "playlist/songplaylistitem.h"
 #include "queue/queue.h"
 #include "smartplaylists/playlistgenerator.h"
@@ -49,6 +50,10 @@
 #include <QUrl>
 #include <QByteArray>
 #include <QDataStream>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QIODevice>
 #include <QSet>
 #include <QSignalSpy>
@@ -3152,6 +3157,246 @@ TEST_F(PlaylistTest, FailedSaveReportedWhenNewerEditWasMade) {
   EXPECT_EQ(1, spy_error.count());
   // The newer edit reconciles the song.
   EXPECT_EQ(u"Edited title"_s, item->OriginalMetadata().title());
+
+}
+
+constexpr qint64 kFolderBaseTime = 1700000000;
+
+bool SetModificationTime(const QString &path, const qint64 mtime) {
+  QFile file(path);
+  if (!file.open(QIODevice::ReadWrite)) return false;
+  return file.setFileTime(QDateTime::fromSecsSinceEpoch(kFolderBaseTime + mtime), QFileDevice::FileModificationTime);
+}
+
+bool CreateAudioFile(const QString &path, const qint64 mtime) {
+  if (!QDir().mkpath(QFileInfo(path).absolutePath())) return false;
+  if (!QFile::copy(u":/audio/strawberry.flac"_s, path)) return false;
+  if (!QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner)) return false;
+  return SetModificationTime(path, mtime);
+}
+
+QUrl FileUrl(const QString &path) {
+  return QUrl::fromLocalFile(QDir::cleanPath(path));
+}
+
+QList<QUrl> RowUrls(const Playlist &playlist) {
+  QList<QUrl> urls;
+  for (int row = 0; row < playlist.rowCount(); ++row) {
+    urls << playlist.item_at(row)->EffectiveMetadata().url();
+  }
+  return urls;
+}
+
+TEST_F(PlaylistTest, AddFolderRemembersAndSortsByMtime) {
+
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"a.flac"_s), 300));
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"b.flac"_s), 100));
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"sub/c.flac"_s), 200));
+
+  playlist_.InsertUrls(QList<QUrl>() << QUrl::fromLocalFile(dir.path()));
+  ASSERT_TRUE(WaitFor([this]() { return playlist_.rowCount() == 3; }));
+
+  EXPECT_EQ(QStringList() << QDir::cleanPath(dir.path()), playlist_.folders());
+  EXPECT_EQ(QList<QUrl>() << FileUrl(dir.filePath(u"b.flac"_s)) << FileUrl(dir.filePath(u"sub/c.flac"_s)) << FileUrl(dir.filePath(u"a.flac"_s)), RowUrls(playlist_));
+
+}
+
+TEST_F(PlaylistTest, AddFolderIgnoresDropPosition) {
+
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  const QString first = dir.filePath(u"first"_s);
+  const QString second = dir.filePath(u"second"_s);
+  ASSERT_TRUE(CreateAudioFile(first + u"/old.flac"_s, 100));
+  ASSERT_TRUE(CreateAudioFile(first + u"/new.flac"_s, 300));
+  ASSERT_TRUE(CreateAudioFile(second + u"/middle.flac"_s, 200));
+
+  playlist_.InsertUrls(QList<QUrl>() << QUrl::fromLocalFile(first));
+  ASSERT_TRUE(WaitFor([this]() { return playlist_.rowCount() == 2; }));
+  ASSERT_EQ(QList<QUrl>() << FileUrl(first + u"/old.flac"_s) << FileUrl(first + u"/new.flac"_s), RowUrls(playlist_));
+
+  playlist_.InsertUrls(QList<QUrl>() << QUrl::fromLocalFile(second), 0);
+  ASSERT_TRUE(WaitFor([this]() { return playlist_.rowCount() == 3; }));
+
+  EXPECT_EQ(QList<QUrl>() << FileUrl(first + u"/old.flac"_s) << FileUrl(second + u"/middle.flac"_s) << FileUrl(first + u"/new.flac"_s), RowUrls(playlist_));
+
+}
+
+TEST_F(PlaylistTest, RefreshAddsAndRemoves) {
+
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"1.flac"_s), 100));
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"2.flac"_s), 200));
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"3.flac"_s), 300));
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"4.flac"_s), 400));
+
+  playlist_.InsertUrls(QList<QUrl>() << QUrl::fromLocalFile(dir.path()));
+  ASSERT_TRUE(WaitFor([this]() { return playlist_.rowCount() == 4; }));
+
+  playlist_.undo_stack()->push(new PlaylistUndoCommandMoveItems(&playlist_, QList<int>() << 3, 0));
+  ASSERT_EQ(QList<QUrl>() << FileUrl(dir.filePath(u"4.flac"_s)) << FileUrl(dir.filePath(u"1.flac"_s)) << FileUrl(dir.filePath(u"2.flac"_s)) << FileUrl(dir.filePath(u"3.flac"_s)), RowUrls(playlist_));
+
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"5.flac"_s), 250));
+  ASSERT_TRUE(QFile::remove(dir.filePath(u"2.flac"_s)));
+
+  QSignalSpy spy_refresh(&playlist_, &Playlist::RefreshFinished);
+  playlist_.Refresh();
+  ASSERT_TRUE(WaitFor([&spy_refresh]() { return spy_refresh.count() == 1; }));
+
+  EXPECT_EQ(QList<QUrl>() << FileUrl(dir.filePath(u"4.flac"_s)) << FileUrl(dir.filePath(u"1.flac"_s)) << FileUrl(dir.filePath(u"5.flac"_s)) << FileUrl(dir.filePath(u"3.flac"_s)), RowUrls(playlist_));
+  EXPECT_TRUE(spy_refresh.at(0).at(0).toStringList().isEmpty());
+  EXPECT_FALSE(playlist_.undo_stack()->canUndo());
+
+}
+
+TEST_F(PlaylistTest, RefreshSkipsUnreachableFolder) {
+
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  const QString first = dir.filePath(u"first"_s);
+  const QString second = dir.filePath(u"second"_s);
+  ASSERT_TRUE(CreateAudioFile(first + u"/a1.flac"_s, 100));
+  ASSERT_TRUE(CreateAudioFile(first + u"/a2.flac"_s, 300));
+  ASSERT_TRUE(CreateAudioFile(second + u"/b1.flac"_s, 200));
+
+  playlist_.InsertUrls(QList<QUrl>() << QUrl::fromLocalFile(first) << QUrl::fromLocalFile(second));
+  ASSERT_TRUE(WaitFor([this]() { return playlist_.rowCount() == 3; }));
+  const QList<QUrl> urls = QList<QUrl>() << FileUrl(first + u"/a1.flac"_s) << FileUrl(second + u"/b1.flac"_s) << FileUrl(first + u"/a2.flac"_s);
+  ASSERT_EQ(urls, RowUrls(playlist_));
+
+  ASSERT_TRUE(QDir().rename(second, dir.filePath(u"moved"_s)));
+
+  QSignalSpy spy_refresh(&playlist_, &Playlist::RefreshFinished);
+  QSignalSpy spy_error(&playlist_, &Playlist::Error);
+  playlist_.Refresh();
+  ASSERT_TRUE(WaitFor([&spy_refresh]() { return spy_refresh.count() == 1; }));
+
+  EXPECT_EQ(QStringList() << QDir::cleanPath(second), spy_refresh.at(0).at(0).toStringList());
+  EXPECT_EQ(urls, RowUrls(playlist_));
+  QStringList errors;
+  for (const QList<QVariant> &arguments : std::as_const(spy_error)) {
+    errors << arguments.at(0).toString();
+  }
+  EXPECT_TRUE(errors.contains(u"Skipped unreachable folder(s): "_s + QDir::cleanPath(second)));
+
+}
+
+TEST_F(PlaylistTest, RefreshReaddsHiddenItem) {
+
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"1.flac"_s), 100));
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"2.flac"_s), 200));
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"3.flac"_s), 300));
+
+  playlist_.InsertUrls(QList<QUrl>() << QUrl::fromLocalFile(dir.path()));
+  ASSERT_TRUE(WaitFor([this]() { return playlist_.rowCount() == 3; }));
+
+  ASSERT_TRUE(playlist_.removeRows(1, 1));
+  ASSERT_EQ(2, playlist_.rowCount());
+
+  QSignalSpy spy_refresh(&playlist_, &Playlist::RefreshFinished);
+  playlist_.Refresh();
+  ASSERT_TRUE(WaitFor([&spy_refresh]() { return spy_refresh.count() == 1; }));
+
+  EXPECT_EQ(QList<QUrl>() << FileUrl(dir.filePath(u"1.flac"_s)) << FileUrl(dir.filePath(u"2.flac"_s)) << FileUrl(dir.filePath(u"3.flac"_s)), RowUrls(playlist_));
+
+}
+
+TEST_F(PlaylistTest, RefreshKeepsCurrentItemPlaying) {
+
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"1.flac"_s), 100));
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"2.flac"_s), 200));
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"3.flac"_s), 300));
+
+  playlist_.InsertUrls(QList<QUrl>() << QUrl::fromLocalFile(dir.path()));
+  ASSERT_TRUE(WaitFor([this]() { return playlist_.rowCount() == 3; }));
+
+  playlist_.set_current_row(2);
+  const PlaylistItemPtr current = playlist_.current_item();
+  ASSERT_TRUE(current);
+
+  ASSERT_TRUE(QFile::remove(dir.filePath(u"1.flac"_s)));
+
+  QSignalSpy spy_refresh(&playlist_, &Playlist::RefreshFinished);
+  playlist_.Refresh();
+  ASSERT_TRUE(WaitFor([&spy_refresh]() { return spy_refresh.count() == 1; }));
+
+  EXPECT_EQ(2, playlist_.rowCount());
+  EXPECT_EQ(current, playlist_.current_item());
+  EXPECT_EQ(1, playlist_.current_row());
+
+}
+
+TEST_F(PlaylistTest, RefreshAppliesInSingleReorder) {
+
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"1.flac"_s), 100));
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"2.flac"_s), 200));
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"3.flac"_s), 300));
+
+  playlist_.InsertUrls(QList<QUrl>() << QUrl::fromLocalFile(dir.path()));
+  ASSERT_TRUE(WaitFor([this]() { return playlist_.rowCount() == 3; }));
+
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"4.flac"_s), 150));
+  ASSERT_TRUE(QFile::remove(dir.filePath(u"3.flac"_s)));
+
+  QSignalSpy spy_layout_changed(&playlist_, &Playlist::layoutChanged);
+  QSignalSpy spy_refresh(&playlist_, &Playlist::RefreshFinished);
+  playlist_.Refresh();
+  ASSERT_TRUE(WaitFor([&spy_refresh]() { return spy_refresh.count() == 1; }));
+
+  EXPECT_EQ(1, spy_layout_changed.count());
+  EXPECT_EQ(QList<QUrl>() << FileUrl(dir.filePath(u"1.flac"_s)) << FileUrl(dir.filePath(u"4.flac"_s)) << FileUrl(dir.filePath(u"2.flac"_s)), RowUrls(playlist_));
+
+}
+
+TEST_F(PlaylistTest, RenameKeepsPosition) {
+
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"1.flac"_s), 100));
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"2.flac"_s), 200));
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"3.flac"_s), 300));
+
+  playlist_.InsertUrls(QList<QUrl>() << QUrl::fromLocalFile(dir.path()));
+  ASSERT_TRUE(WaitFor([this]() { return playlist_.rowCount() == 3; }));
+
+  playlist_.undo_stack()->push(new PlaylistUndoCommandMoveItems(&playlist_, QList<int>() << 2, 0));
+  ASSERT_EQ(FileUrl(dir.filePath(u"3.flac"_s)), RowUrls(playlist_).at(0));
+  const PlaylistItemPtr moved = playlist_.item_at(0);
+
+  ASSERT_TRUE(QFile::rename(dir.filePath(u"3.flac"_s), dir.filePath(u"renamed.flac"_s)));
+  ASSERT_TRUE(SetModificationTime(dir.filePath(u"renamed.flac"_s), 300));
+
+  QSignalSpy spy_refresh(&playlist_, &Playlist::RefreshFinished);
+  playlist_.Refresh();
+  ASSERT_TRUE(WaitFor([&spy_refresh]() { return spy_refresh.count() == 1; }));
+
+  EXPECT_EQ(QList<QUrl>() << FileUrl(dir.filePath(u"renamed.flac"_s)) << FileUrl(dir.filePath(u"1.flac"_s)) << FileUrl(dir.filePath(u"2.flac"_s)), RowUrls(playlist_));
+  EXPECT_EQ(moved, playlist_.item_at(0));
+
+}
+
+TEST_F(PlaylistTest, ClearForgetsFolders) {
+
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"1.flac"_s), 100));
+
+  playlist_.InsertUrls(QList<QUrl>() << QUrl::fromLocalFile(dir.path()));
+  ASSERT_TRUE(WaitFor([this]() { return playlist_.rowCount() == 1; }));
+  ASSERT_FALSE(playlist_.folders().isEmpty());
+
+  playlist_.Clear();
+
+  EXPECT_TRUE(playlist_.folders().isEmpty());
 
 }
 
