@@ -44,7 +44,6 @@ class QMouseEvent;
 class QTimerEvent;
 
 class PlaylistManager;
-class RenameTabLineEdit;
 
 #include "includes/shared_ptr.h"
 
@@ -101,8 +100,6 @@ class PlaylistTabBar : public QTabBar {
  private Q_SLOTS:
   void CurrentIndexChanged(const int index);
   void RenameSlot();
-  void RenameInline();
-  void HideEditor();
   void StarSlot();
   void CloseSlot();
   void CloseFromTabIndex(const int index);
@@ -133,11 +130,6 @@ class PlaylistTabBar : public QTabBar {
 
   bool suppress_current_changed_;
   bool initialized_;
-
-  // Editor for inline renaming
-  RenameTabLineEdit *rename_editor_;
-  // The playlist being renamed inline, kept by id since tabs can be closed or moved while the editor is open.
-  int rename_playlist_id_;
 };
 
 #endif  // PLAYLISTTABBAR_H

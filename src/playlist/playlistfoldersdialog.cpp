@@ -39,7 +39,9 @@ PlaylistFoldersDialog::PlaylistFoldersDialog(Playlist *playlist, QWidget *parent
 void PlaylistFoldersDialog::Reload() {
 
   list_->clear();
-  list_->addItems(playlist_->folders());
+  if (playlist_) {
+    list_->addItems(playlist_->folders());
+  }
   UpdateRemoveButton();
 
 }
@@ -51,6 +53,8 @@ void PlaylistFoldersDialog::UpdateRemoveButton() {
 }
 
 void PlaylistFoldersDialog::RemoveSelected() {
+
+  if (!playlist_) return;
 
   const QList<QListWidgetItem*> selected = list_->selectedItems();
   if (selected.isEmpty()) return;

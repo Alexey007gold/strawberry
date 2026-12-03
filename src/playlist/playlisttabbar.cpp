@@ -50,7 +50,6 @@
 #include "core/mimedata.h"
 #include "core/settings.h"
 #include "widgets/favoritewidget.h"
-#include "widgets/renametablineedit.h"
 #include "playlist.h"
 #include "playlistmanager.h"
 #include "playlisttabbar.h"
@@ -75,9 +74,7 @@ PlaylistTabBar::PlaylistTabBar(QWidget *parent)
       action_new_(nullptr),
       drag_hover_tab_(0),
       suppress_current_changed_(false),
-      initialized_(false),
-      rename_editor_(new RenameTabLineEdit(this)),
-      rename_playlist_id_(-1) {
+      initialized_(false) {
 
   setAcceptDrops(true);
   setElideMode(Qt::ElideRight);
@@ -88,13 +85,9 @@ PlaylistTabBar::PlaylistTabBar(QWidget *parent)
   action_close_ = menu_->addAction(IconLoader::Load(u"list-remove"_s), tr("Close playlist"), this, &PlaylistTabBar::CloseSlot);
   action_rename_ = menu_->addAction(IconLoader::Load(u"edit-rename"_s), tr("Rename playlist..."), this, &PlaylistTabBar::RenameSlot);
   action_refresh_ = menu_->addAction(IconLoader::Load(u"view-refresh"_s), tr("Refresh"), this, &PlaylistTabBar::RefreshSlot);
-  action_folders_ = menu_->addAction(IconLoader::Load(u"folder"_s), tr("Folders…"), this, &PlaylistTabBar::FoldersSlot);
+  action_folders_ = menu_->addAction(IconLoader::Load(u"folder"_s), tr("Folders..."), this, &PlaylistTabBar::FoldersSlot);
   action_save_ = menu_->addAction(IconLoader::Load(u"document-save"_s), tr("Save playlist..."), this, &PlaylistTabBar::SaveSlot);
   menu_->addSeparator();
-
-  rename_editor_->setVisible(false);
-  QObject::connect(rename_editor_, &RenameTabLineEdit::editingFinished, this, &PlaylistTabBar::RenameInline);
-  QObject::connect(rename_editor_, &RenameTabLineEdit::EditingCanceled, this, &PlaylistTabBar::HideEditor);
 
   QObject::connect(this, &PlaylistTabBar::currentChanged, this, &PlaylistTabBar::CurrentIndexChanged);
   QObject::connect(this, &PlaylistTabBar::tabMoved, this, &PlaylistTabBar::TabMoved);
@@ -129,12 +122,6 @@ void PlaylistTabBar::PlaylistManagerInitialized() {
 }
 
 void PlaylistTabBar::contextMenuEvent(QContextMenuEvent *e) {
-
-  // We need to finish the renaming action before showing context menu
-  if (rename_editor_->isVisible()) {
-    // discard any change
-    HideEditor();
-  }
 
   menu_index_ = tabAt(e->pos());
   action_star_->setEnabled(menu_index_ != -1 && count() > 1);
@@ -223,29 +210,6 @@ void PlaylistTabBar::RenameSlot() {
 
 }
 
-void PlaylistTabBar::RenameInline() {
-
-  // The editor was already hidden, or the change was discarded.
-  if (rename_playlist_id_ == -1) return;
-
-  Q_EMIT Rename(rename_playlist_id_, rename_editor_->text());
-  HideEditor();
-
-}
-
-void PlaylistTabBar::HideEditor() {
-
-  // Hiding the editor can emit editingFinished(), so clear the playlist first, so that does not rename it.
-  rename_playlist_id_ = -1;
-
-  // editingFinished() will be called twice due to Qt bug #40, so we reuse the same instance, don't delete it
-  rename_editor_->setVisible(false);
-
-  // Hack to give back focus to playlist view
-  manager_->SetCurrentPlaylist(manager_->current()->id());
-
-}
-
 void PlaylistTabBar::StarSlot() {
 
   if (menu_index_ == -1) return;
@@ -308,12 +272,6 @@ void PlaylistTabBar::CloseSlot() {
     }
   }
 
-  // Closing a tab from its close button or with a middle click doesn't take the focus from the editor, so discard the rename before the tabs shift.
-  // This is done after the close is confirmed, so the rename is kept if closing is canceled.
-  if (rename_editor_->isVisible()) {
-    HideEditor();
-  }
-
   const bool closing_current_tab = menu_index_ == currentIndex();
   const int tab_count = count();
 
@@ -340,12 +298,6 @@ void PlaylistTabBar::CloseFromTabIndex(int index) {
 }
 
 void PlaylistTabBar::CloseCurrentTab() {
-
-  // We need to finish the renaming action before closing a tab, otherwise RenameInline() would later act on a stale menu_index_ once tab indices have shifted.
-  if (rename_editor_->isVisible()) {
-    // Discard any change
-    HideEditor();
-  }
 
   if (count() <= 1) {
     Q_EMIT LastTabCloseRequested();

@@ -224,8 +224,6 @@ License: GPL-3+
 
 Files: src/widgets/clickablelabel.cpp
        src/widgets/clickablelabel.h
-       src/widgets/renametablineedit.cpp
-       src/widgets/renametablineedit.h
 Copyright: 2010, 2011, Andrea Decorte <adecorte@gmail.com>
 License: GPL-3+
 

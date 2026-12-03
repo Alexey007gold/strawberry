@@ -37,7 +37,6 @@
 #include "core/settings.h"
 #include "constants/playlistsettings.h"
 #include "playlist/playlisttabbar.h"
-#include "widgets/renametablineedit.h"
 
 using namespace Qt::Literals::StringLiterals;
 
@@ -216,7 +215,6 @@ TEST_F(PlaylistTabBarActionsTest, DoubleClickTabEmitsPlayRequested) {
   ASSERT_EQ(1, play_spy.count());
   EXPECT_EQ(2, play_spy.first().first().toInt());
   EXPECT_EQ(0, new_spy.count());
-  EXPECT_FALSE(tab_bar_.findChild<RenameTabLineEdit*>()->isVisible());
 
 }
 
@@ -239,7 +237,7 @@ TEST_F(PlaylistTabBarActionsTest, RefreshAndFoldersActionsDisabledWithoutFolders
   QAction *refresh = ContextMenuAction(2, u"Refresh"_s);
   ASSERT_NE(nullptr, refresh);
   EXPECT_FALSE(refresh->isEnabled());
-  QAction *folders = ContextMenuAction(2, u"Folders…"_s);
+  QAction *folders = ContextMenuAction(2, u"Folders..."_s);
   ASSERT_NE(nullptr, folders);
   EXPECT_FALSE(folders->isEnabled());
 
@@ -265,7 +263,7 @@ TEST_F(PlaylistTabBarActionsTest, FoldersActionEmitsFoldersRequested) {
   tab_bar_.set_playlists_with_folders({3});
   QSignalSpy folders_spy(&tab_bar_, &PlaylistTabBar::FoldersRequested);
 
-  QAction *folders = ContextMenuAction(3, u"Folders…"_s);
+  QAction *folders = ContextMenuAction(3, u"Folders..."_s);
   ASSERT_NE(nullptr, folders);
   ASSERT_TRUE(folders->isEnabled());
   folders->trigger();

@@ -2,6 +2,7 @@
 #define PLAYLISTFOLDERSDIALOG_H
 
 #include <QDialog>
+#include <QPointer>
 
 class QWidget;
 class QListWidget;
@@ -21,7 +22,7 @@ class PlaylistFoldersDialog : public QDialog {
   void RemoveSelected();
 
  private:
-  Playlist *playlist_;
+  QPointer<Playlist> playlist_;
   QListWidget *list_;
   QPushButton *remove_button_;
 };
