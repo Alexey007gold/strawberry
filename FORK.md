@@ -102,3 +102,15 @@ Three tests fail on the untouched tree, deterministically (they also fail when r
 ## Launch check
 
 `open build/strawberry.app` starts and stays running (verified with `pgrep -x strawberry` after 12 s). Playback of a local file was not verified interactively.
+
+## Upstream merges
+
+### Schema number collision
+
+The fork adds `data/schema/schema-32.sql`: four `ALTER TABLE playlists ADD COLUMN` statements (`folders`, `bookmark_url`, `bookmark_beginning_nanosec`, `bookmark_position_ms`). When upstream ships its own `schema-32.sql`, the two files collide on one version number. Resolve it like this:
+
+1. Take upstream's `schema-32.sql` unchanged and rename ours to the next free number N (`schema-N.sql`, ending with `UPDATE schema_version SET version=N;`).
+2. Set `Database::kSchemaVersion` in `src/core/database.cpp` to N, change the `INSERT INTO schema_version` in `data/schema/schema.sql` to N, and list `schema/schema-N.sql` in `data/data.qrc`.
+3. Keep the new columns in the `CREATE TABLE playlists` of `schema.sql`, together with upstream's own changes to that file.
+
+Risk: a fork database that was already migrated reports version 32 while it lacks upstream's 32 changes, and it already has our four columns. After the merge, the updater sees version 32 and never runs upstream's `schema-32.sql` on it, and a fresh run of our renamed file would fail on the duplicate columns. The merge must therefore ship a migration for such databases that applies upstream's 32 changes and tolerates the existing columns (for example, a migration at N that applies the upstream statements and adds our columns only when `pragma_table_info('playlists')` does not list them). Do not merge without handling this, or users of the installed fork will end up with a half-migrated database.

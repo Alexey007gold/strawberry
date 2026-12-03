@@ -34,6 +34,9 @@
 #include <QDir>
 #include <QFile>
 #include <QByteArray>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonValue>
 #include <QList>
 #include <QString>
 #include <QStringList>
@@ -62,6 +65,24 @@ using std::make_shared;
 
 namespace {
 constexpr int kSongTableJoins = 2;
+
+QString FoldersToJson(const QStringList &folders) {
+  return QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(folders)).toJson(QJsonDocument::Compact));
+}
+
+QStringList FoldersFromJson(const QString &json) {
+
+  if (json.isEmpty()) return QStringList();
+
+  QStringList folders;
+  const QJsonArray array = QJsonDocument::fromJson(json.toUtf8()).array();
+  for (const QJsonValue &value : array) {
+    if (value.isString()) folders << value.toString();
+  }
+  return folders;
+
+}
+
 }
 
 PlaylistBackend::PlaylistBackend(const SharedPtr<Database> database,
@@ -134,7 +155,7 @@ PlaylistBackend::PlaylistList PlaylistBackend::GetPlaylists(const GetPlaylistsFl
   }
 
   SqlQuery q(db);
-  q.prepare(u"SELECT ROWID, name, last_played, special_type, ui_path, is_favorite, dynamic_playlist_type, dynamic_playlist_data, dynamic_playlist_backend, sort_column, sort_order FROM playlists "_s + condition + u" ORDER BY ui_order"_s);
+  q.prepare(u"SELECT ROWID, name, last_played, special_type, ui_path, is_favorite, dynamic_playlist_type, dynamic_playlist_data, dynamic_playlist_backend, sort_column, sort_order, folders, bookmark_url, bookmark_beginning_nanosec, bookmark_position_ms FROM playlists "_s + condition + u" ORDER BY ui_order"_s);
   if (!q.Exec()) {
     database_->ReportErrors(q);
     return ret;
@@ -153,6 +174,10 @@ PlaylistBackend::PlaylistList PlaylistBackend::GetPlaylists(const GetPlaylistsFl
     p.dynamic_backend = q.value(8).toString();
     p.sort_column = q.value(9).toInt();
     p.sort_order = q.value(10).toInt() == static_cast<int>(Qt::DescendingOrder) ? Qt::DescendingOrder : Qt::AscendingOrder;
+    p.folders = FoldersFromJson(q.value(11).toString());
+    p.bookmark_url = QUrl::fromEncoded(q.value(12).toString().toUtf8());
+    p.bookmark_beginning_nanosec = q.value(13).toLongLong();
+    p.bookmark_position_ms = q.value(14).toLongLong();
     ret << p;
   }
 
@@ -172,7 +197,7 @@ PlaylistBackend::Playlist PlaylistBackend::GetPlaylist(const int id, bool *succe
   QSqlDatabase db(database_->Connect());
 
   SqlQuery q(db);
-  q.prepare(u"SELECT ROWID, name, last_played, special_type, ui_path, is_favorite, dynamic_playlist_type, dynamic_playlist_data, dynamic_playlist_backend, sort_column, sort_order FROM playlists WHERE ROWID=:id"_s);
+  q.prepare(u"SELECT ROWID, name, last_played, special_type, ui_path, is_favorite, dynamic_playlist_type, dynamic_playlist_data, dynamic_playlist_backend, sort_column, sort_order, folders, bookmark_url, bookmark_beginning_nanosec, bookmark_position_ms FROM playlists WHERE ROWID=:id"_s);
 
   q.BindValue(u":id"_s, id);
   if (!q.Exec()) {
@@ -202,6 +227,10 @@ PlaylistBackend::Playlist PlaylistBackend::GetPlaylist(const int id, bool *succe
   p.dynamic_backend = q.value(8).toString();
   p.sort_column = q.value(9).toInt();
   p.sort_order = q.value(10).toInt() == static_cast<int>(Qt::DescendingOrder) ? Qt::DescendingOrder : Qt::AscendingOrder;
+  p.folders = FoldersFromJson(q.value(11).toString());
+  p.bookmark_url = QUrl::fromEncoded(q.value(12).toString().toUtf8());
+  p.bookmark_beginning_nanosec = q.value(13).toLongLong();
+  p.bookmark_position_ms = q.value(14).toLongLong();
 
   return p;
 
@@ -574,6 +603,56 @@ void PlaylistBackend::SavePlaylistSort(const int playlist_id, const int sort_col
   q.prepare(u"UPDATE playlists SET sort_column=:sort_column, sort_order=:sort_order WHERE ROWID=:playlist"_s);
   q.BindValue(u":sort_column"_s, sort_column);
   q.BindValue(u":sort_order"_s, static_cast<int>(sort_order));
+  q.BindValue(u":playlist"_s, playlist_id);
+
+  if (!q.Exec()) {
+    database_->ReportErrors(q);
+  }
+
+}
+
+void PlaylistBackend::SavePlaylistFoldersAsync(const int playlist_id, const QStringList &folders) {
+
+  QMetaObject::invokeMethod(this, "SavePlaylistFolders", Qt::QueuedConnection, Q_ARG(int, playlist_id), Q_ARG(QStringList, folders));
+
+}
+
+void PlaylistBackend::SavePlaylistFolders(const int playlist_id, const QStringList &folders) {
+
+  QMutexLocker l(database_->Mutex());
+  QSqlDatabase db(database_->Connect());
+
+  qLog(Debug) << "Saving folders" << folders << "in playlist" << playlist_id;
+
+  SqlQuery q(db);
+  q.prepare(u"UPDATE playlists SET folders=:folders WHERE ROWID=:playlist"_s);
+  q.BindValue(u":folders"_s, FoldersToJson(folders));
+  q.BindValue(u":playlist"_s, playlist_id);
+
+  if (!q.Exec()) {
+    database_->ReportErrors(q);
+  }
+
+}
+
+void PlaylistBackend::SavePlaylistBookmarkAsync(const int playlist_id, const QUrl &url, const qint64 beginning_nanosec, const qint64 position_ms) {
+
+  QMetaObject::invokeMethod(this, "SavePlaylistBookmark", Qt::QueuedConnection, Q_ARG(int, playlist_id), Q_ARG(QUrl, url), Q_ARG(qint64, beginning_nanosec), Q_ARG(qint64, position_ms));
+
+}
+
+void PlaylistBackend::SavePlaylistBookmark(const int playlist_id, const QUrl &url, const qint64 beginning_nanosec, const qint64 position_ms) {
+
+  QMutexLocker l(database_->Mutex());
+  QSqlDatabase db(database_->Connect());
+
+  qLog(Debug) << "Saving bookmark" << url << position_ms << "in playlist" << playlist_id;
+
+  SqlQuery q(db);
+  q.prepare(u"UPDATE playlists SET bookmark_url=:url, bookmark_beginning_nanosec=:beginning_nanosec, bookmark_position_ms=:position_ms WHERE ROWID=:playlist"_s);
+  q.BindUrlValue(u":url"_s, url);
+  q.BindValue(u":beginning_nanosec"_s, beginning_nanosec);
+  q.BindValue(u":position_ms"_s, position_ms);
   q.BindValue(u":playlist"_s, playlist_id);
 
   if (!q.Exec()) {

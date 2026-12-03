@@ -33,6 +33,8 @@
 #include <QSet>
 #include <QString>
 #include <QFuture>
+#include <QStringList>
+#include <QUrl>
 
 #include "includes/shared_ptr.h"
 #include "core/song.h"
@@ -69,6 +71,10 @@ class PlaylistBackend : public QObject {
     QByteArray dynamic_data;
     int sort_column;
     Qt::SortOrder sort_order;
+    QStringList folders;
+    QUrl bookmark_url;
+    qint64 bookmark_beginning_nanosec = 0;
+    qint64 bookmark_position_ms = -1;
   };
   using PlaylistList = QList<Playlist>;
 
@@ -105,6 +111,8 @@ class PlaylistBackend : public QObject {
   void SavePlaylistItemsAsync(const int playlist_id, const PlaylistItemSaveDataList &items);
   void SavePlaylistLastPlayedAsync(const int playlist_id, const int last_played);
   void SavePlaylistSortAsync(const int playlist_id, const int sort_column, const Qt::SortOrder sort_order);
+  void SavePlaylistFoldersAsync(const int playlist_id, const QStringList &folders);
+  void SavePlaylistBookmarkAsync(const int playlist_id, const QUrl &url, const qint64 beginning_nanosec, const qint64 position_ms);
   void RenamePlaylist(const int id, const QString &new_name);
   void FavoritePlaylist(const int id, bool is_favorite);
   void RemovePlaylist(const int id);
@@ -119,6 +127,8 @@ class PlaylistBackend : public QObject {
   void SavePlaylistItems(const int playlist_id, const PlaylistItemSaveDataList &items);
   void SavePlaylistLastPlayed(const int playlist_id, const int last_played);
   void SavePlaylistSort(const int playlist_id, const int sort_column, const Qt::SortOrder sort_order);
+  void SavePlaylistFolders(const int playlist_id, const QStringList &folders);
+  void SavePlaylistBookmark(const int playlist_id, const QUrl &url, const qint64 beginning_nanosec, const qint64 position_ms);
 
  Q_SIGNALS:
   void ExitFinished();
