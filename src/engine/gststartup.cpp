@@ -98,6 +98,10 @@ bool Initialize(QString &error) {
     gst_plugin_feature_set_rank(mpg123audiodec, GST_RANK_NONE);
     gst_object_unref(mpg123audiodec);
   }
+  if (GstPluginFeature *avdec_mp3float = gst_registry_lookup_feature(gst_registry_get(), "avdec_mp3float")) {
+    gst_plugin_feature_set_rank(avdec_mp3float, GST_RANK_PRIMARY);
+    gst_object_unref(avdec_mp3float);
+  }
 #endif
 
   return true;
