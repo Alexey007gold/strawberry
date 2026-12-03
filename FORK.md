@@ -107,25 +107,46 @@ Three tests fail on the untouched tree, deterministically (they also fail when r
 
 Route: no `macdeployqt`, no bundled GStreamer. The app is built with `USE_BUNDLE=ON`, but `build/strawberry.app` links Homebrew libraries by absolute `/opt/homebrew` paths, so it runs only on this Mac and only while the Homebrew formulas stay installed (qt, gstreamer, glib, taglib, icu4c@79, openssl, fftw, libebur128, libcdio, uchardet).
 
+Fragility: a `brew upgrade` of qt, gstreamer, glib, icu4c, openssl (or any other linked formula) can break the installed app: dyld errors at launch when a library path or soname changed, or a stale GStreamer registry tied to the old Cellar version. The remedy is to rebuild (`cmake --build build`) and re-run the install steps below.
+
 Runtime GStreamer: `GstStartup::SetEnvironment` looks for `Contents/PlugIns/gstreamer` and `Contents/PlugIns/gst-plugin-scanner`. They are absent, so it only logs errors and leaves `GST_PLUGIN_SCANNER` and `GST_PLUGIN_SYSTEM_PATH` unset. Homebrew's libgstreamer then uses its compiled-in plugin path and scanner, and the registry (`gst-registry-<version>-bin` in the database directory) lists plugins from `/opt/homebrew/Cellar/gstreamer/...`. `/opt/homebrew/bin/gst-inspect-1.0` finds `playbin`, `osxaudiosink`, `decodebin`, `flacparse` and `mpegaudioparse`. Actual audio output was not tested.
 
 A `macdeployqt` run with every GStreamer plugin passed as `-executable` did not finish in 10 minutes and was abandoned.
 
-Steps used:
+Steps used. The database backup comes first, with a guard because `cp -R` onto an existing directory would nest the copy inside it:
 
 ```
-cmake --build build
-CPATH=/opt/homebrew/include cmake --build build --target build_tests
-cp -R build/strawberry.app /tmp/Strawberry.app.stage
-codesign --force --deep -s - /tmp/Strawberry.app.stage
-cp -R /tmp/Strawberry.app.stage /Applications/Strawberry.app
+SUPPORT="$HOME/Library/Application Support"
+BACKUP="$SUPPORT/strawberry.bak-2026-12-03"
+test -e "$BACKUP" && echo "backup already exists, pick another name" || cp -R "$SUPPORT/strawberry" "$BACKUP"
+test -e /Applications/Strawberry.app && echo "already installed, stop" || {
+  cmake --build build
+  CPATH=/opt/homebrew/include cmake --build build --target build_tests
+  cp -R build/strawberry.app /tmp/Strawberry.app.stage
+  codesign --force --deep -s - /tmp/Strawberry.app.stage
+  cp -R /tmp/Strawberry.app.stage /Applications/Strawberry.app
+  rm -rf /tmp/Strawberry.app.stage
+}
 ```
+
+The `/tmp/Strawberry.app.stage` staging copy is removed after the install.
+
+Quit the app with `osascript -e 'quit app "strawberry"'`. It printed "User cancelled (-128)" once although the app exited; `pkill -x strawberry` is the fallback.
 
 Database: `~/Library/Application Support/strawberry/strawberry/strawberry.db`. Backup of the whole directory (made before the first launch of the fork, schema version 31): `~/Library/Application Support/strawberry.bak-2026-12-03`. After the first launch the database reported schema version 32 and the `playlists` table had `folders`, `bookmark_url`, `bookmark_beginning_nanosec` and `bookmark_position_ms`.
 
-To roll back: quit the app, delete `/Applications/Strawberry.app`, and restore the database directory from the backup.
+To roll back (the backup directory is left in place, nothing is deleted):
 
-Full suite on the final tree: 118 tests, 115 passed; the only failures are the three known baseline ones.
+```
+pkill -x strawberry
+SUPPORT="$HOME/Library/Application Support"
+mv "$SUPPORT/strawberry" "$SUPPORT/strawberry.migrated-$(date +%F)"
+cp -R "$SUPPORT/strawberry.bak-2026-12-03" "$SUPPORT/strawberry"
+```
+
+To go back to stock Strawberry also remove `/Applications/Strawberry.app` (`rm -rf /Applications/Strawberry.app`) and install the stock app. The `gst-registry-<version>-bin` file created after the backup is not in the restored directory and is regenerated on the next launch.
+
+Full suite: 115 tests on the untouched tree; 118 on the final tree, 115 passing with the 3 known baseline failures.
 
 ## Manual acceptance checklist
 
