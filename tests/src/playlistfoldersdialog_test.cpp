@@ -61,4 +61,4 @@ TEST(PlaylistFoldersDialogTest, RemoveButtonRemovesSelectedFolder) {
 
 }
 
-}  // namespace
+}
