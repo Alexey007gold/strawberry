@@ -1,0 +1,128 @@
+#include <algorithm>
+
+#include <QtGlobal>
+#include <QDateTime>
+#include <QDir>
+#include <QDirIterator>
+#include <QFileInfo>
+#include <QList>
+#include <QSet>
+#include <QString>
+#include <QStringList>
+#include <QUrl>
+
+#include "core/song.h"
+#include "folderplaylistmerge.h"
+#include "folderscanner.h"
+
+using namespace Qt::Literals::StringLiterals;
+
+namespace FolderScanner {
+
+namespace {
+
+QString Normalised(const QString &path) {
+  return QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+}
+
+bool IsSameOrDescendant(const QString &ancestor, const QString &path) {
+  if (path == ancestor) return true;
+  const QString prefix = ancestor.endsWith(u'/') ? ancestor : ancestor + u'/';
+  return path.startsWith(prefix);
+}
+
+QStringList NormalisedUnique(const QStringList &folders) {
+  QStringList result;
+  for (const QString &folder : folders) {
+    const QString normalised = Normalised(folder);
+    if (!result.contains(normalised)) result << normalised;
+  }
+  return result;
+}
+
+bool HasHiddenComponent(const QString &relative_path) {
+  const QStringList components = relative_path.split(u'/', Qt::SkipEmptyParts);
+  return std::any_of(components.cbegin(), components.cend(), [](const QString &component) { return component.startsWith(u'.'); });
+}
+
+bool IsAcceptedFile(const QFileInfo &info) {
+  return Song::kAcceptedExtensions.contains(info.suffix(), Qt::CaseInsensitive);
+}
+
+bool OlderFirst(const FolderPlaylistMerge::FileEntry &a, const FolderPlaylistMerge::FileEntry &b) {
+  if (a.mtime != b.mtime) return a.mtime < b.mtime;
+  return a.url.toString() < b.url.toString();
+}
+
+}
+
+bool IsReachable(const QString &folder) {
+  const QFileInfo info(folder);
+  return info.exists() && info.isDir() && info.isReadable();
+}
+
+QList<FolderPlaylistMerge::FileEntry> Scan(const QString &folder) {
+  QList<FolderPlaylistMerge::FileEntry> entries;
+  QSet<QUrl> seen;
+
+  const QString root = Normalised(folder);
+  const QDir root_dir(root);
+  QDirIterator iterator(root, QDir::Files | QDir::Readable | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+  while (iterator.hasNext()) {
+    iterator.next();
+    const QFileInfo info = iterator.fileInfo();
+    if (!IsAcceptedFile(info) || HasHiddenComponent(root_dir.relativeFilePath(info.absoluteFilePath()))) continue;
+
+    FolderPlaylistMerge::FileEntry entry;
+    entry.url = QUrl::fromLocalFile(QDir::cleanPath(info.absoluteFilePath()));
+    if (seen.contains(entry.url)) continue;
+    seen.insert(entry.url);
+    entry.size = info.size();
+    entry.mtime = info.lastModified().toSecsSinceEpoch();
+    entries << entry;
+  }
+
+  std::sort(entries.begin(), entries.end(), OlderFirst);
+  return entries;
+}
+
+QStringList AddFolder(const QStringList &folders, const QString &added) {
+  QStringList result = NormalisedUnique(folders);
+  const QString normalised_added = Normalised(added);
+
+  const bool covered = std::any_of(result.cbegin(), result.cend(), [&normalised_added](const QString &existing) {
+    return IsSameOrDescendant(existing, normalised_added);
+  });
+  if (covered) return result;
+
+  result.removeIf([&normalised_added](const QString &existing) { return IsSameOrDescendant(normalised_added, existing); });
+  result << normalised_added;
+  return result;
+}
+
+QStringList RemoveFolder(const QStringList &folders, const QString &removed) {
+  const QString normalised_removed = Normalised(removed);
+  QStringList result = NormalisedUnique(folders);
+  result.removeAll(normalised_removed);
+  return result;
+}
+
+FolderPlaylistMerge::FileState StateOf(const QUrl &url, const QStringList &folders) {
+  if (!url.isLocalFile()) return FolderPlaylistMerge::FileState::Present;
+
+  const QString path = QDir::cleanPath(url.toLocalFile());
+  const QFileInfo info(path);
+  if (info.exists()) return FolderPlaylistMerge::FileState::Present;
+
+  QString root = info.absolutePath();
+  for (const QString &folder : NormalisedUnique(folders)) {
+    if (IsSameOrDescendant(folder, path)) {
+      root = folder;
+      break;
+    }
+  }
+
+  return IsReachable(root) ? FolderPlaylistMerge::FileState::Missing : FolderPlaylistMerge::FileState::Unreachable;
+}
+
+}
