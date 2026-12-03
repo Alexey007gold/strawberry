@@ -26,6 +26,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QList>
 #include <QMetaObject>
 #include <QScopeGuard>
@@ -1116,6 +1117,35 @@ TEST_F(PlayerTest, ManualNextOntoMissingLastItemsSavesBookmark) {
   EXPECT_EQ(EngineBase::State::Idle, engine->state());
   EXPECT_FALSE(player_->GetCurrentItem());
   EXPECT_EQ(0, playlist->bookmark_row());
+  EXPECT_EQ(42000, playlist->bookmark_position_ms());
+
+}
+
+TEST_F(PlayerTest, RenamingPlayingFileKeepsSavingBookmark) {
+
+  SharedPtr<TestEngine> engine = UseTestEngine();
+  Playlist *playlist = ActivateNewFilePlaylist(u"A"_s);
+  for (int row = 0; row < playlist->rowCount(); ++row) {
+    Song song = playlist->item_at(row)->OriginalMetadata();
+    const QFileInfo info(song.url().toLocalFile());
+    song.set_filesize(info.size());
+    song.set_mtime(info.lastModified().toSecsSinceEpoch());
+    playlist->item_at(row)->SetOriginalMetadata(song);
+  }
+  playlist->SetFolders(QStringList() << music_dir_);
+  PlayRow(1);
+  const QUrl renamed = QUrl::fromLocalFile(QDir::cleanPath(music_dir_ + u"/Album/renamed.mp3"_s));
+  ASSERT_TRUE(QFile::rename(playlist->item_at(1)->OriginalUrl().toLocalFile(), renamed.toLocalFile()));
+
+  QSignalSpy spy_refresh(playlist, &Playlist::RefreshFinished);
+  playlist->Refresh();
+  ASSERT_TRUE(spy_refresh.wait(5000));
+  ASSERT_EQ(renamed, playlist->item_at(1)->OriginalUrl());
+
+  engine->position_nanosec_ = 42'000'000'000LL;
+  player_->Pause();
+
+  EXPECT_EQ(1, playlist->bookmark_row());
   EXPECT_EQ(42000, playlist->bookmark_position_ms());
 
 }

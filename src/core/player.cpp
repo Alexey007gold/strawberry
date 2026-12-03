@@ -444,6 +444,7 @@ void Player::HandleLoadResult(const UrlHandler::LoadResult &result) {
         qLog(Debug) << "Playing song" << current_item->EffectiveMetadata().title() << Utilities::UrlForLog(result.stream_url_) << "position" << play_offset_nanosec_;
         engine_->Play(result.media_url_, result.stream_url_, pause_, stream_change_type_, song.has_cue(), static_cast<quint64>(song.beginning_nanosec()), song.end_nanosec(), play_offset_nanosec_, song.ebur128_integrated_loudness_lufs());
         current_item_ = current_item;
+        engine_item_ = current_item;
         play_offset_nanosec_ = 0;
       }
       else if (is_next && !current_item->EffectiveMetadata().is_module_music()) {
@@ -728,6 +729,7 @@ void Player::StopKeepingBookmark(const bool stop_after) {
   playlist_manager_->active()->set_current_row(-1);
   playlist_manager_->active()->reset_played_indexes();
   current_item_.reset();
+  engine_item_.reset();
   pause_time_ = QDateTime();
   play_offset_nanosec_ = 0;
 
@@ -984,6 +986,7 @@ void Player::PlayAtInDirection(const int index, const bool pause, const quint64 
   else {
     qLog(Debug) << "Playing song" << current_item_->EffectiveMetadata().title() << Utilities::UrlForLog(url) << "position" << play_offset_nanosec_;
     engine_->Play(current_item_->OriginalUrl(), url, pause, change, current_item_->EffectiveMetadata().has_cue(), static_cast<quint64>(current_item_->effective_beginning_nanosec()), current_item_->effective_end_nanosec(), play_offset_nanosec_, current_item_->EffectiveMetadata().ebur128_integrated_loudness_lufs());
+    engine_item_ = current_item_;
   }
 
 }
@@ -1348,7 +1351,7 @@ bool Player::SaveBookmark() {
 
   const EngineBase::State state = engine_->state();
   if (state != EngineBase::State::Playing && state != EngineBase::State::Paused) return false;
-  if (!current_item_ || engine_->media_url() != current_item_->OriginalUrl()) return false;
+  if (!current_item_ || current_item_ != engine_item_) return false;
 
   const bool seekable = engine_->length_nanosec() > 0;
   return SetPlayingBookmark(seekable ? engine_->position_nanosec() / kNsecPerMsec : 0);
