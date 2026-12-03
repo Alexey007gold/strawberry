@@ -120,6 +120,68 @@ class PlaylistBackendTest : public ::testing::Test {
   SharedPtr<PlaylistBackend> playlist_backend_;
 };
 
+TEST_F(PlaylistBackendTest, FoldersRoundTrip) {
+
+  const int playlist_id = playlist_backend_->CreatePlaylist(u"Folders"_s, QString());
+  const QStringList folders = QStringList() << u"/a/b"_s << u"/c d/é"_s;
+
+  playlist_backend_->SavePlaylistFolders(playlist_id, folders);
+
+  EXPECT_EQ(folders, playlist_backend_->GetPlaylist(playlist_id).folders);
+
+}
+
+TEST_F(PlaylistBackendTest, BookmarkRoundTrip) {
+
+  const int playlist_id = playlist_backend_->CreatePlaylist(u"Bookmark"_s, QString());
+  const QUrl url = QUrl::fromLocalFile(u"/x/1.mp3"_s);
+
+  playlist_backend_->SavePlaylistBookmark(playlist_id, url, 0, 123456);
+
+  PlaylistBackend::Playlist playlist = playlist_backend_->GetPlaylist(playlist_id);
+  EXPECT_EQ(url, playlist.bookmark_url);
+  EXPECT_EQ(0, playlist.bookmark_beginning_nanosec);
+  EXPECT_EQ(123456, playlist.bookmark_position_ms);
+
+  playlist_backend_->SavePlaylistBookmark(playlist_id, QUrl(), 0, -1);
+
+  playlist = playlist_backend_->GetPlaylist(playlist_id);
+  EXPECT_TRUE(playlist.bookmark_url.isEmpty());
+  EXPECT_EQ(-1, playlist.bookmark_position_ms);
+
+}
+
+TEST_F(PlaylistBackendTest, NewPlaylistHasNoFoldersOrBookmark) {
+
+  const int playlist_id = playlist_backend_->CreatePlaylist(u"Plain"_s, QString());
+
+  const PlaylistBackend::Playlist playlist = playlist_backend_->GetPlaylist(playlist_id);
+  EXPECT_TRUE(playlist.folders.isEmpty());
+  EXPECT_TRUE(playlist.bookmark_url.isEmpty());
+  EXPECT_EQ(0, playlist.bookmark_beginning_nanosec);
+  EXPECT_EQ(-1, playlist.bookmark_position_ms);
+
+}
+
+TEST_F(PlaylistBackendTest, GetAllPlaylistsReturnsFoldersAndBookmark) {
+
+  const int playlist_id = playlist_backend_->CreatePlaylist(u"Both"_s, QString());
+  const QStringList folders = QStringList() << u"/music/one"_s << u"/music/two"_s;
+  const QUrl url = QUrl::fromLocalFile(u"/music/one/2.flac"_s);
+  playlist_backend_->SavePlaylistFolders(playlist_id, folders);
+  playlist_backend_->SavePlaylistBookmark(playlist_id, url, 5000, 42);
+  playlist_backend_->SetPlaylistOrder(QList<int>() << playlist_id);
+
+  const PlaylistBackend::PlaylistList playlists = playlist_backend_->GetAllOpenPlaylists();
+
+  ASSERT_EQ(1, playlists.count());
+  EXPECT_EQ(folders, playlists.first().folders);
+  EXPECT_EQ(url, playlists.first().bookmark_url);
+  EXPECT_EQ(5000, playlists.first().bookmark_beginning_nanosec);
+  EXPECT_EQ(42, playlists.first().bookmark_position_ms);
+
+}
+
 TEST_F(PlaylistBackendTest, RestoresCueData) {
 
   const QString cue_path = temp_dir_.filePath(u"album.cue"_s);

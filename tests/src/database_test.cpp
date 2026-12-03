@@ -155,6 +155,48 @@ TEST(DatabaseTest, NewDatabaseIsCreated) {
 
 }
 
+TEST(DatabaseTest, NewDatabaseHasSchemaVersion32) {
+
+  QTemporaryDir temp_dir;
+  ASSERT_TRUE(temp_dir.isValid());
+  const QString filename = temp_dir.filePath(u"strawberry.db"_s);
+  ASSERT_TRUE(CreateDatabase(filename));
+
+  EXPECT_EQ(32, Database::kSchemaVersion);
+  EXPECT_EQ(32, QueryValue(filename, u"SELECT version FROM schema_version"_s).toInt());
+  ASSERT_TRUE(ExecSql(filename, QStringList() << u"INSERT INTO playlists (name) VALUES ('New playlist')"_s));
+  EXPECT_EQ(u""_s, QueryValue(filename, u"SELECT folders FROM playlists WHERE name='New playlist'"_s).toString());
+  EXPECT_EQ(u""_s, QueryValue(filename, u"SELECT bookmark_url FROM playlists WHERE name='New playlist'"_s).toString());
+  EXPECT_EQ(0, QueryValue(filename, u"SELECT bookmark_beginning_nanosec FROM playlists WHERE name='New playlist'"_s).toInt());
+  EXPECT_EQ(-1, QueryValue(filename, u"SELECT bookmark_position_ms FROM playlists WHERE name='New playlist'"_s).toInt());
+
+}
+
+TEST(DatabaseTest, UpdateFromSchema31AddsPlaylistFolderAndBookmarkColumns) {
+
+  QTemporaryDir temp_dir;
+  ASSERT_TRUE(temp_dir.isValid());
+  const QString filename = temp_dir.filePath(u"strawberry.db"_s);
+  ASSERT_TRUE(CreateDatabase(filename));
+  ASSERT_TRUE(ExecSql(filename, QStringList() << u"ALTER TABLE playlists DROP COLUMN folders"_s
+                                              << u"ALTER TABLE playlists DROP COLUMN bookmark_url"_s
+                                              << u"ALTER TABLE playlists DROP COLUMN bookmark_beginning_nanosec"_s
+                                              << u"ALTER TABLE playlists DROP COLUMN bookmark_position_ms"_s
+                                              << u"UPDATE schema_version SET version=31"_s
+                                              << u"INSERT INTO playlists (name) VALUES ('Old playlist')"_s));
+
+  Database database(nullptr, nullptr, filename);
+  EXPECT_TRUE(database.startup_error().isEmpty()) << database.startup_error().toStdString();
+  database.Close();
+
+  EXPECT_EQ(32, QueryValue(filename, u"SELECT version FROM schema_version"_s).toInt());
+  EXPECT_EQ(u""_s, QueryValue(filename, u"SELECT folders FROM playlists WHERE name='Old playlist'"_s).toString());
+  EXPECT_EQ(u""_s, QueryValue(filename, u"SELECT bookmark_url FROM playlists WHERE name='Old playlist'"_s).toString());
+  EXPECT_EQ(0, QueryValue(filename, u"SELECT bookmark_beginning_nanosec FROM playlists WHERE name='Old playlist'"_s).toInt());
+  EXPECT_EQ(-1, QueryValue(filename, u"SELECT bookmark_position_ms FROM playlists WHERE name='Old playlist'"_s).toInt());
+
+}
+
 // Creates the tables of a device in a new database from the device schema, with Unix or Windows line endings, and returns the schema objects of the device.
 QString CreateDeviceTables(const QString &filename, const bool windows_line_endings) {
 
