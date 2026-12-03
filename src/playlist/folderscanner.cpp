@@ -1,4 +1,6 @@
 #include <algorithm>
+#include <filesystem>
+#include <system_error>
 
 #include <QtGlobal>
 #include <QDateTime>
@@ -14,8 +16,6 @@
 #include "core/song.h"
 #include "folderplaylistmerge.h"
 #include "folderscanner.h"
-
-using namespace Qt::Literals::StringLiterals;
 
 namespace FolderScanner {
 
@@ -58,7 +58,11 @@ bool OlderFirst(const FolderPlaylistMerge::FileEntry &a, const FolderPlaylistMer
 
 bool IsReachable(const QString &folder) {
   const QFileInfo info(folder);
-  return info.exists() && info.isDir() && info.isReadable();
+  if (!info.exists() || !info.isDir() || !info.isReadable()) return false;
+
+  std::error_code error;
+  const std::filesystem::directory_iterator listing(std::filesystem::path(folder.toStdWString()), error);
+  return !error;
 }
 
 QList<FolderPlaylistMerge::FileEntry> Scan(const QString &folder) {
