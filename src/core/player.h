@@ -206,6 +206,7 @@ class Player : public PlayerInterface {
 
   PlaylistItemPtr current_item_;
   PlaylistItemPtr preloaded_item_;
+  PlaylistItemPtr engine_item_;
   int playing_playlist_id_;
 
   bool pause_;
