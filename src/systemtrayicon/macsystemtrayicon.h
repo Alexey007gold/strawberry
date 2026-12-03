@@ -88,6 +88,7 @@ class SystemTrayIcon : public QObject {
   QPixmap playing_icon_;
   QPixmap paused_icon_;
   QPixmap current_state_icon_;
+  bool state_paused_ = false;
   bool trayicon_progress_;
   int song_progress_;
   Q_DISABLE_COPY(SystemTrayIcon);

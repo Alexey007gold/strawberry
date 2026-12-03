@@ -25,9 +25,13 @@
 
 #include <QPixmap>
 #include <QPainter>
+#include <QColor>
 #include <QPoint>
+#include <QPointF>
 #include <QPolygon>
+#include <QPolygonF>
 #include <QRect>
+#include <QRectF>
 
 #ifdef Q_OS_MACOS
 #  include "macsystemtrayicon.h"
@@ -71,6 +75,48 @@ QPixmap SystemTrayIcon::CreateIcon(const QPixmap &pixmap_icon_normal, const QPix
     p.setClipping(false);
   }
 
+#ifdef Q_OS_MACOS
+  if (!current_state_icon_.isNull()) {
+    const qreal side = pixmap_rect.width() / dpr;
+    const qreal artwork_margin = side * (1.0 - 824.0 / 1024.0) / 2.0;
+    const qreal badge_diameter = side * 0.30;
+    const QPointF badge_center(side - artwork_margin - side * 0.06, artwork_margin + side * 0.06);
+    const QColor badge_glyph_color(239, 0, 97);
+
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setPen(Qt::NoPen);
+
+    for (int layer = 0; layer < 3; ++layer) {
+      const qreal grow = side * 0.004 * layer;
+      const qreal radius = badge_diameter / 2.0 + grow;
+      p.setBrush(QColor(0, 0, 0, 24));
+      p.drawEllipse(QPointF(badge_center.x(), badge_center.y() + side * 0.006), radius, radius);
+    }
+
+    p.setBrush(Qt::white);
+    p.drawEllipse(badge_center, badge_diameter / 2.0, badge_diameter / 2.0);
+
+    const qreal glyph_height = badge_diameter * 0.46;
+    p.setBrush(badge_glyph_color);
+
+    if (state_paused_) {
+      const qreal bar_width = glyph_height * 0.30;
+      const qreal bar_gap = glyph_height * 0.26;
+      const qreal left = badge_center.x() - (bar_width * 2.0 + bar_gap) / 2.0;
+      const qreal top = badge_center.y() - glyph_height / 2.0;
+      const qreal bar_radius = bar_width / 4.0;
+      p.drawRoundedRect(QRectF(left, top, bar_width, glyph_height), bar_radius, bar_radius);
+      p.drawRoundedRect(QRectF(left + bar_width + bar_gap, top, bar_width, glyph_height), bar_radius, bar_radius);
+    }
+    else {
+      const qreal glyph_width = glyph_height * 0.86;
+      const qreal left = badge_center.x() - glyph_width / 2.0 + glyph_height * 0.07;
+      QPolygonF triangle;
+      triangle << QPointF(left, badge_center.y() - glyph_height / 2.0) << QPointF(left, badge_center.y() + glyph_height / 2.0) << QPointF(left + glyph_width, badge_center.y());
+      p.drawPolygon(triangle);
+    }
+  }
+#else
   // Draw the playing or paused icon in the top-right
   if (!current_state_icon_.isNull()) {
     const int height = pixmap_rect.height() / 2;
@@ -80,6 +126,7 @@ QPixmap SystemTrayIcon::CreateIcon(const QPixmap &pixmap_icon_normal, const QPix
     const QRect state_rect(static_cast<int>((pixmap_rect.width() - current_state_scaled.width()) / dpr), 0, static_cast<int>(current_state_scaled.width() / dpr), static_cast<int>(current_state_scaled.height() / dpr));
     p.drawPixmap(state_rect, current_state_scaled);
   }
+#endif
 
   p.end();
 

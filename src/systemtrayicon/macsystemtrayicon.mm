@@ -256,6 +256,7 @@ void SystemTrayIcon::SetPlaying(const bool enable_play_pause) {
   Q_UNUSED(enable_play_pause);
 
   current_state_icon_ = playing_icon_;
+  state_paused_ = false;
   UpdateIcon();
 
 }
@@ -263,6 +264,7 @@ void SystemTrayIcon::SetPlaying(const bool enable_play_pause) {
 void SystemTrayIcon::SetPaused() {
 
   current_state_icon_ = paused_icon_;
+  state_paused_ = true;
   UpdateIcon();
 
 }
