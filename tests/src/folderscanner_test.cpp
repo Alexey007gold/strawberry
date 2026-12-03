@@ -97,6 +97,18 @@ TEST_F(FolderScannerTest, ScanSortsByMtimeThenUrl) {
   EXPECT_EQ((QStringList() << u"a.mp3"_s << u"b.mp3"_s << u"d.mp3"_s << u"c.mp3"_s), FileNames(entries));
 }
 
+TEST_F(FolderScannerTest, ScanOrdersEqualMtimeNumericallyIgnoringCase) {
+  ASSERT_TRUE(dir_.isValid());
+  CreateFile(dir_.filePath(u"Chapter 10.mp3"_s), 1000);
+  CreateFile(dir_.filePath(u"B.mp3"_s), 1000);
+  CreateFile(dir_.filePath(u"Chapter 2.mp3"_s), 1000);
+  CreateFile(dir_.filePath(u"a.mp3"_s), 1000);
+
+  const QList<FileEntry> entries = FolderScanner::Scan(dir_.path());
+
+  EXPECT_EQ((QStringList() << u"a.mp3"_s << u"B.mp3"_s << u"Chapter 2.mp3"_s << u"Chapter 10.mp3"_s), FileNames(entries));
+}
+
 TEST_F(FolderScannerTest, ScanDoesNotFollowSymlinkedDirectories) {
   ASSERT_TRUE(dir_.isValid());
   QTemporaryDir other;

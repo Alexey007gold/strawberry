@@ -2,6 +2,7 @@
 #include <functional>
 
 #include <QtGlobal>
+#include <QCollator>
 #include <QHash>
 #include <QList>
 #include <QPair>
@@ -20,10 +21,20 @@ SizeAndMtime KeyOf(const FileEntry &entry) {
   return qMakePair(entry.size, entry.mtime);
 }
 
-bool OlderFirst(const FileEntry &a, const FileEntry &b) {
-  if (a.mtime != b.mtime) return a.mtime < b.mtime;
-  return a.url.toString() < b.url.toString();
 }
+
+void SortOlderFirst(QList<FileEntry> &entries) {
+
+  QCollator collator;
+  collator.setNumericMode(true);
+  collator.setCaseSensitivity(Qt::CaseInsensitive);
+
+  std::sort(entries.begin(), entries.end(), [&collator](const FileEntry &a, const FileEntry &b) {
+    if (a.mtime != b.mtime) return a.mtime < b.mtime;
+    const int path_order = collator.compare(a.url.toString(QUrl::PreferLocalFile), b.url.toString(QUrl::PreferLocalFile));
+    if (path_order != 0) return path_order < 0;
+    return a.url.toString() < b.url.toString();
+  });
 
 }
 
@@ -115,7 +126,7 @@ Result Merge(const QList<FileEntry> &existing_in_order, const QList<FileEntry> &
   for (qsizetype i = 0; i < new_files.size(); ++i) {
     if (!paired_new_files.contains(i)) to_insert << new_files.at(i);
   }
-  std::sort(to_insert.begin(), to_insert.end(), OlderFirst);
+  SortOlderFirst(to_insert);
 
   QList<qint64> mtimes;
   mtimes.reserve(remaining.size() + to_insert.size());

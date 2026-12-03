@@ -105,6 +105,18 @@ TEST(FolderPlaylistMergeTest, EqualMtimeOrderedByUrl) {
   EXPECT_EQ(Names(second.order), QStringList({ u"a"_s, u"b"_s, u"c"_s, u"aa"_s }));
 }
 
+TEST(FolderPlaylistMergeTest, EqualMtimeOrderedNumericallyIgnoringCase) {
+  const QList<FileEntry> scanned = { Entry(u"Chapter 10"_s, 10), Entry(u"B"_s, 10), Entry(u"Chapter 2"_s, 10), Entry(u"a"_s, 10) };
+  const Result result = Merge({}, scanned, kAllPresent);
+  EXPECT_EQ(Names(result.order), QStringList({ u"a"_s, u"B"_s, u"Chapter 2"_s, u"Chapter 10"_s }));
+}
+
+TEST(FolderPlaylistMergeTest, EqualMtimeSameNameIgnoringCaseOrderedByUrl) {
+  const QList<FileEntry> scanned = { Entry(u"a"_s, 10), Entry(u"A"_s, 10) };
+  const Result result = Merge({}, scanned, kAllPresent);
+  EXPECT_EQ(Names(result.order), QStringList({ u"A"_s, u"a"_s }));
+}
+
 TEST(FolderPlaylistMergeTest, MissingRemovedOthersKeepPlace) {
   const QList<FileEntry> existing = { Entry(u"C"_s, 30), Entry(u"A"_s, 10), Entry(u"B"_s, 20) };
   const QList<FileEntry> scanned = { Entry(u"C"_s, 30), Entry(u"A"_s, 10) };
