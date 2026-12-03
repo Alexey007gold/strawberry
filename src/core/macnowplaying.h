@@ -22,6 +22,8 @@ class MacNowPlaying : public QObject {
   void AlbumCoverLoaded(const Song &song, const AlbumCoverLoaderResult &result);
 
  private Q_SLOTS:
+  void MarkPlaying();
+  void MarkPaused();
   void PublishPlaybackState();
   void Seeked(const qint64 microseconds);
   void Clear();
@@ -35,6 +37,7 @@ class MacNowPlaying : public QObject {
   SharedPtr<Player> player_;
   Song song_;
   QImage cover_;
+  bool playing_;
 };
 
 #endif
