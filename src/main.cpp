@@ -199,6 +199,7 @@ int main(int argc, char *argv[]) {
 
 #ifdef Q_OS_MACOS
   Utilities::IncreaseFDLimit();
+  QCoreApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
 #endif
 
   QGuiApplication::setApplicationDisplayName(u"Strawberry Music Player"_s);
