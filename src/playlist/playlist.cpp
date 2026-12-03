@@ -1344,6 +1344,15 @@ void Playlist::MoveBookmarkBeforeRemoval(const int row, const int count) {
 
 Playlist::FolderScanResult Playlist::ScanFolders(const QStringList &folders, const QList<QUrl> &unscanned_urls) {
 
+  const auto is_in_folder = [](const QString &folder, const QString &path) {
+    return path == folder || path.startsWith(folder.endsWith(u'/') ? folder : folder + u'/');
+  };
+  const auto has_items_in_folder = [&unscanned_urls, &is_in_folder](const QString &folder) {
+    return std::any_of(unscanned_urls.cbegin(), unscanned_urls.cend(), [&folder, &is_in_folder](const QUrl &url) {
+      return url.isLocalFile() && is_in_folder(folder, QDir::cleanPath(url.toLocalFile()));
+    });
+  };
+
   FolderScanResult result;
   QSet<QUrl> scanned_urls;
   for (const QString &folder : folders) {
@@ -1352,6 +1361,10 @@ Playlist::FolderScanResult Playlist::ScanFolders(const QStringList &folders, con
       continue;
     }
     const QList<FolderPlaylistMerge::FileEntry> entries = FolderScanner::Scan(folder);
+    if (entries.isEmpty() && has_items_in_folder(folder)) {
+      result.unreachable << folder;
+      continue;
+    }
     for (const FolderPlaylistMerge::FileEntry &entry : entries) {
       if (scanned_urls.contains(entry.url)) continue;
       scanned_urls.insert(entry.url);
@@ -1359,10 +1372,8 @@ Playlist::FolderScanResult Playlist::ScanFolders(const QStringList &folders, con
     }
   }
 
-  const auto is_under_unreachable_folder = [&result](const QString &path) {
-    return std::any_of(result.unreachable.cbegin(), result.unreachable.cend(), [&path](const QString &folder) {
-      return path == folder || path.startsWith(folder.endsWith(u'/') ? folder : folder + u'/');
-    });
+  const auto is_under_unreachable_folder = [&result, &is_in_folder](const QString &path) {
+    return std::any_of(result.unreachable.cbegin(), result.unreachable.cend(), [&path, &is_in_folder](const QString &folder) { return is_in_folder(folder, path); });
   };
 
   for (const QUrl &url : unscanned_urls) {

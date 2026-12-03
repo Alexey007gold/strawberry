@@ -3292,6 +3292,37 @@ TEST_F(PlaylistTest, RefreshSkipsUnreachableFolder) {
 
 }
 
+TEST_F(PlaylistTest, RefreshSkipsFolderThatScansEmpty) {
+
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  const QString mount_point = dir.filePath(u"mount"_s);
+  ASSERT_TRUE(CreateAudioFile(mount_point + u"/1.flac"_s, 100));
+  ASSERT_TRUE(CreateAudioFile(mount_point + u"/sub/2.flac"_s, 200));
+
+  playlist_.InsertUrls(QList<QUrl>() << QUrl::fromLocalFile(mount_point));
+  ASSERT_TRUE(WaitFor([this]() { return playlist_.rowCount() == 2; }));
+  const QList<QUrl> urls = RowUrls(playlist_);
+
+  ASSERT_TRUE(QFile::remove(mount_point + u"/1.flac"_s));
+  ASSERT_TRUE(QDir(mount_point + u"/sub"_s).removeRecursively());
+  ASSERT_TRUE(QDir(mount_point).isEmpty());
+
+  QSignalSpy spy_refresh(&playlist_, &Playlist::RefreshFinished);
+  QSignalSpy spy_error(&playlist_, &Playlist::Error);
+  playlist_.Refresh();
+  ASSERT_TRUE(WaitFor([&spy_refresh]() { return spy_refresh.count() == 1; }));
+
+  EXPECT_EQ(QStringList() << QDir::cleanPath(mount_point), spy_refresh.at(0).at(0).toStringList());
+  EXPECT_EQ(urls, RowUrls(playlist_));
+  QStringList errors;
+  for (const QList<QVariant> &arguments : std::as_const(spy_error)) {
+    errors << arguments.at(0).toString();
+  }
+  EXPECT_TRUE(errors.contains(u"Skipped unreachable folder(s): "_s + QDir::cleanPath(mount_point)));
+
+}
+
 TEST_F(PlaylistTest, RefreshReaddsHiddenItem) {
 
   QTemporaryDir dir;
