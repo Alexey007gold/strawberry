@@ -945,7 +945,6 @@ void Player::PlayAtInDirection(const int index, const bool pause, const quint64 
   playing_playlist_id_ = active_playlist->id();
   active_playlist->SetBookmark(active_playlist->current_row(), static_cast<qint64>(start_offset_nanosec) / kNsecPerMsec);
 
-  // play_offset_nanosec_ was already set to offset_nanosec above, and is only raised here if it's too low for the scan requirements.
   play_end_sec_ = 0;
 
   if (active_playlist->RepeatMode() == PlaylistSequence::RepeatMode::Scan && active_playlist->HalfPlayingTimeS() > 0) {
