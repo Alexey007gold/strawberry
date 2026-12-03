@@ -76,6 +76,8 @@ class Player : public PlayerInterface {
 
   bool PreviousWouldRestartTrack() const;
 
+  quint64 ResumeOffsetNanosecFor(const Playlist *playlist, const int row);
+
   void SetAnalyzer(AnalyzerContainer *analyzer) { analyzer_ = analyzer; }
   void SetEqualizer(SharedPtr<Equalizer> equalizer) { equalizer_ = equalizer; }
 
@@ -123,7 +125,7 @@ class Player : public PlayerInterface {
   void ShowOSD() override;
   void TogglePrettyOSD();
 
-  void SaveBookmark();
+  bool SaveBookmark();
   void PlayPlaylistFromBookmark(const int playlist_id);
 
  private Q_SLOTS:
@@ -171,7 +173,7 @@ class Player : public PlayerInterface {
 
   void SetMuted(const bool mute);
 
-  void SetPlayingBookmark(const qint64 position_ms);
+  bool SetPlayingBookmark(const qint64 position_ms);
   void StopKeepingBookmark(const bool stop_after = false);
   void PlayActiveFromBookmark(const bool pause, const quint64 fallback_offset_nanosec, const EngineBase::TrackChangeFlags change, const Playlist::AutoScroll autoscroll);
 
