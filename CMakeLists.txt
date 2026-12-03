@@ -1378,6 +1378,7 @@ if(APPLE)
     src/core/scoped_nsautorelease_pool.mm
     src/core/mac_startup.mm
     src/core/macsleepnotifier.mm
+    src/core/macnowplaying.mm
     src/systemtrayicon/macsystemtrayicon.mm
     src/osd/osdmac.mm
     src/widgets/searchfield_mac.mm
@@ -1386,6 +1387,7 @@ if(APPLE)
   )
   list(APPEND HEADERS
     src/core/macsleepnotifier.h
+    src/core/macnowplaying.h
     src/systemtrayicon/macsystemtrayicon.h
     src/osd/osdmac.h
     src/device/macosdevicelister.h
@@ -1886,6 +1888,7 @@ if(APPLE)
     "-framework CoreAudio"
     "-framework DiskArbitration"
     "-framework IOKit"
+    "-framework MediaPlayer"
     "-framework ScriptingBridge"
     "-framework Security"
     "-framework UserNotifications"

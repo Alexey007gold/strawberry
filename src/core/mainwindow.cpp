@@ -242,6 +242,7 @@
 
 #ifdef Q_OS_MACOS
 #  include "core/mac_startup.h"
+#  include "core/macnowplaying.h"
 #  include "systemtrayicon/macsystemtrayicon.h"
 #  include "utilities/macosutils.h"
 #else
@@ -775,6 +776,12 @@ MainWindow::MainWindow(Application *app,
 
   QObject::connect(&*app_->playlist_manager(), &PlaylistManager::CurrentSongChanged, &*app_->current_albumcover_loader(), &CurrentAlbumCoverLoader::LoadAlbumCover);
   QObject::connect(&*app_->current_albumcover_loader(), &CurrentAlbumCoverLoader::AlbumCoverLoaded, this, &MainWindow::AlbumCoverLoaded);
+
+#ifdef Q_OS_MACOS
+  MacNowPlaying *now_playing = new MacNowPlaying(app_->player(), this);
+  QObject::connect(&*app_->playlist_manager(), &PlaylistManager::CurrentSongChanged, now_playing, &MacNowPlaying::SongChanged);
+  QObject::connect(&*app_->current_albumcover_loader(), &CurrentAlbumCoverLoader::AlbumCoverLoaded, now_playing, &MacNowPlaying::AlbumCoverLoaded);
+#endif
 
 #ifdef _MSC_VER
   if (smtc_) {

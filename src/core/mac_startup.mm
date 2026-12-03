@@ -208,22 +208,6 @@ QDebug operator<<(QDebug dbg, NSObject *object) {
 
 }
 
-- (BOOL) handleMediaEvent:(NSEvent*)event {
-  // if it is not a media key event, then ignore
-  if ([event type] == NSEventTypeSystemDefined && [event subtype] == 8) {
-    int keyCode = (([event data1] & 0xFFFF0000) >> 16);
-    int keyFlags = ([event data1] & 0x0000FFFF);
-    int keyIsReleased = (((keyFlags & 0xFF00) >> 8)) == 0xB;
-    // The handler is only set while the global shortcuts are registered.
-    if (keyIsReleased && shortcut_handler_) {
-      shortcut_handler_->MacMediaKeyPressed(keyCode);
-      return YES;
-    }
-  }
-
-  return NO;
-}
-
 - (NSApplicationTerminateReply) applicationShouldTerminate:(NSApplication*) sender {
 
   Q_UNUSED(sender);
@@ -311,7 +295,6 @@ QDebug operator<<(QDebug dbg, NSObject *object) {
 
 - (void)sendEvent:(NSEvent*)event {
 
-  [delegate_ handleMediaEvent:event];
   [super sendEvent:event];
 
 }
