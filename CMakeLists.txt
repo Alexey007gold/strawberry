@@ -499,6 +499,8 @@ add_executable(strawberry)
 if(APPLE)
   set_target_properties(strawberry PROPERTIES MACOSX_BUNDLE TRUE)
   set_target_properties(strawberry PROPERTIES MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_BINARY_DIR}/dist/macos/Info.plist")
+  target_sources(strawberry PRIVATE dist/macos/strawberry.icns)
+  set_source_files_properties(dist/macos/strawberry.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
 endif()
 
 if(WIN32 AND NOT ENABLE_WIN32_CONSOLE)
