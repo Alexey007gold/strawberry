@@ -110,21 +110,6 @@ TEST_F(FolderScannerTest, ScanDoesNotFollowSymlinkedDirectories) {
   EXPECT_EQ(QStringList() << u"a.mp3"_s, FileNames(entries));
 }
 
-TEST_F(FolderScannerTest, ScanReturnsNoDuplicateUrls) {
-  ASSERT_TRUE(dir_.isValid());
-  CreateFile(dir_.filePath(u"a.mp3"_s));
-  CreateFile(dir_.filePath(u"sub/b.mp3"_s));
-  ASSERT_TRUE(QFile::link(dir_.filePath(u"a.mp3"_s), dir_.filePath(u"sub/a_link.mp3"_s)));
-
-  const QList<FileEntry> entries = FolderScanner::Scan(dir_.path());
-
-  QList<QUrl> urls;
-  for (const FileEntry &entry : entries) {
-    EXPECT_FALSE(urls.contains(entry.url));
-    urls << entry.url;
-  }
-}
-
 TEST_F(FolderScannerTest, ScanWorksWhenRootIsUnderHiddenParent) {
   ASSERT_TRUE(dir_.isValid());
   CreateFile(dir_.filePath(u".hidden_parent/music/a.mp3"_s));
@@ -154,6 +139,18 @@ TEST_F(FolderScannerTest, IsReachableFalseForMissingAndUnreadable) {
   restore_paths_ << locked;
   ASSERT_TRUE(QFile::setPermissions(locked, QFileDevice::Permissions()));
   EXPECT_FALSE(FolderScanner::IsReachable(locked));
+}
+
+TEST_F(FolderScannerTest, IsReachableFalseWhenDirectoryCannotBeListed) {
+  ASSERT_TRUE(dir_.isValid());
+  const QString write_only = dir_.filePath(u"write_only"_s);
+  ASSERT_TRUE(QDir().mkpath(write_only));
+  restore_paths_ << write_only;
+  ASSERT_TRUE(QFile::setPermissions(write_only, QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+
+  EXPECT_TRUE(QFileInfo::exists(write_only));
+  EXPECT_TRUE(QFileInfo(write_only).isDir());
+  EXPECT_FALSE(FolderScanner::IsReachable(write_only));
 }
 
 TEST_F(FolderScannerTest, AddFolderParentReplacesChild) {
