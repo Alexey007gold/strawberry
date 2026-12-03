@@ -122,7 +122,6 @@
 #include "playlist/playlistview.h"
 #include "playlist/songloaderinserter.h"
 #include "tagger/taggerclient.h"
-#include "widgets/renametablineedit.h"
 #include "widgets/searchfield.h"
 #include "mock_settingsprovider.h"
 
@@ -2776,45 +2775,8 @@ TEST_F(PlaylistManagerTest, RatingLockIsRestored) {
 
 }
 
-// Regression test: a playlist could be renamed to an empty name by double-clicking the tab, but not from the menu.
-TEST_F(PlaylistManagerTest, RenamingTabToEmptyNameKeepsName) {
-
-  WaitForOpenPlaylistsRestored();
-  playlist_container_.SetManager(SharedPtr<PlaylistManager>(playlist_manager_.get(), [](PlaylistManager *manager) { Q_UNUSED(manager) }));
-  playlist_manager_->New(u"Old name"_s);
-  const int id = playlist_manager_->current_id();
-  WaitForOpenPlaylistsRestored();
-
-  PlaylistTabBar *tab_bar = playlist_container_.findChild<PlaylistTabBar*>();
-  ASSERT_NE(nullptr, tab_bar);
-  RenameTabLineEdit *editor = tab_bar->findChild<RenameTabLineEdit*>();
-  ASSERT_NE(nullptr, editor);
-  QSignalSpy spy_renamed(&*playlist_manager_, &PlaylistManager::PlaylistRenamed);
-
-  const auto rename_tab = [tab_bar, editor, id](const QString &name) {
-    QTest::mouseDClick(tab_bar, Qt::LeftButton, Qt::NoModifier, tab_bar->tabRect(tab_bar->index_of(id)).center());
-    EXPECT_FALSE(editor->isHidden());
-    editor->setText(name);
-    QTest::keyClick(editor, Qt::Key_Return);
-    EXPECT_TRUE(editor->isHidden());
-  };
-
-  for (const QString &name : {QString(), u"  "_s, u"Old name"_s}) {
-    rename_tab(name);
-    EXPECT_EQ(0, spy_renamed.count());
-    EXPECT_EQ(u"Old name"_s, playlist_manager_->GetPlaylistName(id));
-    EXPECT_EQ(u"Old name"_s, tab_bar->tabText(tab_bar->index_of(id)));
-  }
-
-  rename_tab(u"New name"_s);
-  EXPECT_EQ(1, spy_renamed.count());
-  EXPECT_EQ(u"New name"_s, playlist_manager_->GetPlaylistName(id));
-  EXPECT_EQ(u"New name"_s, tab_bar->tabText(tab_bar->index_of(id)));
-
-}
-
-// Regression test: pressing the back or forward mouse button twice quickly renamed the tab, or created a new playlist when it was outside the tabs.
-TEST_F(PlaylistManagerTest, OnlyLeftDoubleClickRenamesTabOrCreatesPlaylist) {
+// Regression test: pressing the back or forward mouse button twice quickly acted on the tab, or created a new playlist when it was outside the tabs.
+TEST_F(PlaylistManagerTest, OnlyLeftDoubleClickPlaysTabOrCreatesPlaylist) {
 
   WaitForOpenPlaylistsRestored();
   playlist_container_.SetManager(SharedPtr<PlaylistManager>(playlist_manager_.get(), [](PlaylistManager *manager) { Q_UNUSED(manager) }));
@@ -2825,8 +2787,7 @@ TEST_F(PlaylistManagerTest, OnlyLeftDoubleClickRenamesTabOrCreatesPlaylist) {
 
   PlaylistTabBar *tab_bar = playlist_container_.findChild<PlaylistTabBar*>();
   ASSERT_NE(nullptr, tab_bar);
-  RenameTabLineEdit *editor = tab_bar->findChild<RenameTabLineEdit*>();
-  ASSERT_NE(nullptr, editor);
+  QSignalSpy spy_play(tab_bar, &PlaylistTabBar::PlayRequested);
   QAction action_new;
   QAction action_load;
   tab_bar->SetActions(&action_new, &action_load);
@@ -2846,78 +2807,17 @@ TEST_F(PlaylistManagerTest, OnlyLeftDoubleClickRenamesTabOrCreatesPlaylist) {
       QMouseEvent event(QEvent::MouseButtonDblClick, pos, tab_bar->mapToGlobal(pos), button, button, Qt::NoModifier);
       QCoreApplication::sendEvent(tab_bar, &event);
     }
-    EXPECT_TRUE(editor->isHidden());
+    EXPECT_EQ(0, spy_play.count());
     EXPECT_EQ(0, spy_new.count());
   }
 
   QTest::mouseDClick(tab_bar, Qt::LeftButton, Qt::NoModifier, empty_pos);
-  EXPECT_TRUE(editor->isHidden());
+  EXPECT_EQ(0, spy_play.count());
   EXPECT_EQ(1, spy_new.count());
 
   QTest::mouseDClick(tab_bar, Qt::LeftButton, Qt::NoModifier, tab_pos);
-  EXPECT_FALSE(editor->isHidden());
+  EXPECT_EQ(1, spy_play.count());
   EXPECT_EQ(1, spy_new.count());
-
-  // The editor uses the playlist manager when it's closed, which is deleted before the tab bar here.
-  QTest::keyClick(editor, Qt::Key_Escape);
-  EXPECT_TRUE(editor->isHidden());
-
-}
-
-// Regression test: opening the context menu of the editor canceled the renaming, so the name could not be pasted from the menu.
-TEST_F(PlaylistManagerTest, ContextMenuDoesNotCancelRenamingTab) {
-
-  WaitForOpenPlaylistsRestored();
-  playlist_container_.SetManager(SharedPtr<PlaylistManager>(playlist_manager_.get(), [](PlaylistManager *manager) { Q_UNUSED(manager) }));
-  playlist_manager_->New(u"Old name"_s);
-  const int id = playlist_manager_->current_id();
-  WaitForOpenPlaylistsRestored();
-
-  playlist_container_.resize(600, 400);
-  playlist_container_.show();
-  playlist_container_.activateWindow();
-  ASSERT_TRUE(QTest::qWaitForWindowActive(&playlist_container_));
-
-  PlaylistTabBar *tab_bar = playlist_container_.findChild<PlaylistTabBar*>();
-  ASSERT_NE(nullptr, tab_bar);
-  RenameTabLineEdit *editor = tab_bar->findChild<RenameTabLineEdit*>();
-  ASSERT_NE(nullptr, editor);
-
-  const auto paste_from_menu = [tab_bar, editor, id](const QString &name) {
-    QTest::mouseDClick(tab_bar, Qt::LeftButton, Qt::NoModifier, tab_bar->tabRect(tab_bar->index_of(id)).center());
-    ASSERT_TRUE(editor->hasFocus());
-    // Type something first, so the editor has a change it could finish.
-    editor->selectAll();
-    QTest::keyClicks(editor, u"Typed"_s);
-    editor->selectAll();
-    QApplication::clipboard()->setText(name);
-
-    QContextMenuEvent event(QContextMenuEvent::Mouse, editor->rect().center(), editor->mapToGlobal(editor->rect().center()));
-    QCoreApplication::sendEvent(editor, &event);
-    QMenu *menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
-    ASSERT_NE(nullptr, menu);
-    QAction *action_paste = menu->findChild<QAction*>(u"edit-paste"_s);
-    if (action_paste) action_paste->trigger();
-    menu->close();
-    ASSERT_NE(nullptr, action_paste);
-    ASSERT_FALSE(editor->isHidden());
-    EXPECT_TRUE(editor->hasFocus());
-    EXPECT_EQ(name, editor->text());
-    EXPECT_EQ(u"Old name"_s, tab_bar->tabText(tab_bar->index_of(id)));
-  };
-
-  // Moving the focus to another widget still discards the new name.
-  paste_from_menu(u"Discarded name"_s);
-  if (HasFatalFailure()) return;
-  playlist_container_.view()->setFocus();
-  EXPECT_TRUE(editor->isHidden());
-  EXPECT_EQ(u"Old name"_s, playlist_manager_->GetPlaylistName(id));
-
-  paste_from_menu(u"Pasted name"_s);
-  if (HasFatalFailure()) return;
-  QTest::keyClick(editor, Qt::Key_Return);
-  EXPECT_TRUE(editor->isHidden());
-  EXPECT_EQ(u"Pasted name"_s, playlist_manager_->GetPlaylistName(id));
 
 }
 
