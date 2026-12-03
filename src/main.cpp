@@ -350,7 +350,7 @@ int main(int argc, char *argv[]) {
   IconLoader::Init();
 
   if (!QGuiApplication::platformName().startsWith("wayland"_L1)) {
-    QGuiApplication::setWindowIcon(IconLoader::Load(u"strawberry"_s));
+    QGuiApplication::setWindowIcon(IconLoader::Load(u"music-player"_s));
   }
 
 #ifdef HAVE_TRANSLATIONS
