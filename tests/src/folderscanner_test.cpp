@@ -141,7 +141,7 @@ TEST_F(FolderScannerTest, IsReachableFalseForMissingAndUnreadable) {
   EXPECT_FALSE(FolderScanner::IsReachable(locked));
 }
 
-TEST_F(FolderScannerTest, IsReachableFalseWhenDirectoryCannotBeListed) {
+TEST_F(FolderScannerTest, IsReachableFalseForWriteOnlyDirectory) {
   ASSERT_TRUE(dir_.isValid());
   const QString write_only = dir_.filePath(u"write_only"_s);
   ASSERT_TRUE(QDir().mkpath(write_only));
@@ -151,6 +151,17 @@ TEST_F(FolderScannerTest, IsReachableFalseWhenDirectoryCannotBeListed) {
   EXPECT_TRUE(QFileInfo::exists(write_only));
   EXPECT_TRUE(QFileInfo(write_only).isDir());
   EXPECT_FALSE(FolderScanner::IsReachable(write_only));
+}
+
+TEST_F(FolderScannerTest, IsReachableAndScanHandleNonAsciiFolderName) {
+  ASSERT_TRUE(dir_.isValid());
+  const QString folder = dir_.filePath(u"Мелодії é"_s);
+  CreateFile(folder + u"/пісня é.mp3"_s, 1000);
+
+  EXPECT_TRUE(FolderScanner::IsReachable(folder));
+  const QList<FileEntry> entries = FolderScanner::Scan(folder);
+  ASSERT_EQ(1, entries.size());
+  EXPECT_EQ(u"пісня é.mp3"_s, entries[0].url.fileName());
 }
 
 TEST_F(FolderScannerTest, AddFolderParentReplacesChild) {

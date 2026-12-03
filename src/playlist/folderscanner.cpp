@@ -6,6 +6,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
+#include <QFile>
 #include <QFileInfo>
 #include <QList>
 #include <QSet>
@@ -40,6 +41,14 @@ QStringList NormalisedUnique(const QStringList &folders) {
   return result;
 }
 
+std::filesystem::path FilesystemPath(const QString &folder) {
+#ifdef Q_OS_WIN32
+  return std::filesystem::path(folder.toStdWString());
+#else
+  return std::filesystem::path(QFile::encodeName(folder).toStdString());
+#endif
+}
+
 bool HasHiddenComponent(const QString &relative_path) {
   const QStringList components = relative_path.split(u'/', Qt::SkipEmptyParts);
   return std::any_of(components.cbegin(), components.cend(), [](const QString &component) { return component.startsWith(u'.'); });
@@ -61,7 +70,7 @@ bool IsReachable(const QString &folder) {
   if (!info.exists() || !info.isDir() || !info.isReadable()) return false;
 
   std::error_code error;
-  const std::filesystem::directory_iterator listing(std::filesystem::path(folder.toStdWString()), error);
+  const std::filesystem::directory_iterator listing(FilesystemPath(folder), error);
   return !error;
 }
 
