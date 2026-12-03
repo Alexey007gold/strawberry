@@ -18,6 +18,8 @@ QStringList AddFolder(const QStringList &folders, const QString &added);
 
 QStringList RemoveFolder(const QStringList &folders, const QString &removed);
 
+QString RootOf(const QUrl &url, const QStringList &folders);
+
 FolderPlaylistMerge::FileState StateOf(const QUrl &url, const QStringList &folders);
 
 }

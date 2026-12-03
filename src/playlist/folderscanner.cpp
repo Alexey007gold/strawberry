@@ -120,22 +120,19 @@ QStringList RemoveFolder(const QStringList &folders, const QString &removed) {
   return result;
 }
 
+QString RootOf(const QUrl &url, const QStringList &folders) {
+  const QString path = QDir::cleanPath(url.toLocalFile());
+  for (const QString &folder : NormalisedUnique(folders)) {
+    if (IsSameOrDescendant(folder, path)) return folder;
+  }
+  return QFileInfo(path).absolutePath();
+}
+
 FolderPlaylistMerge::FileState StateOf(const QUrl &url, const QStringList &folders) {
   if (!url.isLocalFile()) return FolderPlaylistMerge::FileState::Present;
+  if (QFileInfo::exists(QDir::cleanPath(url.toLocalFile()))) return FolderPlaylistMerge::FileState::Present;
 
-  const QString path = QDir::cleanPath(url.toLocalFile());
-  const QFileInfo info(path);
-  if (info.exists()) return FolderPlaylistMerge::FileState::Present;
-
-  QString root = info.absolutePath();
-  for (const QString &folder : NormalisedUnique(folders)) {
-    if (IsSameOrDescendant(folder, path)) {
-      root = folder;
-      break;
-    }
-  }
-
-  return IsReachable(root) ? FolderPlaylistMerge::FileState::Missing : FolderPlaylistMerge::FileState::Unreachable;
+  return IsReachable(RootOf(url, folders)) ? FolderPlaylistMerge::FileState::Missing : FolderPlaylistMerge::FileState::Unreachable;
 }
 
 }

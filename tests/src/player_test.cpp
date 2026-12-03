@@ -31,7 +31,9 @@
 #include <QAtomicInt>
 #include <QByteArray>
 #include <QCoreApplication>
+#include <QDir>
 #include <QEvent>
+#include <QFile>
 #include <QHeaderView>
 #include <QImage>
 #include <QItemSelection>
@@ -51,6 +53,7 @@
 #include <QThread>
 #include <QUndoStack>
 #include <QTimer>
+#include <QUndoStack>
 #include <QUrl>
 #include <QUuid>
 #include <QWindow>
@@ -230,6 +233,8 @@ class PlayerTest : public ::testing::Test {
 
     gst_init(nullptr, nullptr);
     ASSERT_TRUE(temp_dir_.isValid());
+    music_dir_ = temp_dir_.filePath(u"music"_s);
+    ASSERT_TRUE(QDir().mkpath(music_dir_ + u"/Album"_s));
 
     task_manager_ = make_shared<TaskManager>();
     url_handlers_ = make_shared<UrlHandlers>();
@@ -422,11 +427,18 @@ class PlayerTest : public ::testing::Test {
     player_->ReloadSettings();
   }
 
-  static PlaylistItemPtr MakeFileItem(const QString &title) {
+  PlaylistItemPtr MakeFileItem(const QString &title) const {
+    const QString path = music_dir_ + u"/Album/"_s + title + u".mp3"_s;
+    QFile file(path);
+    if (file.open(QIODevice::WriteOnly)) file.close();
     Song song(Song::Source::LocalFile);
     song.Init(title, u"Artist"_s, u"Album"_s, 600);
-    song.set_url(QUrl::fromLocalFile(u"/music/"_s + title + u".mp3"_s));
+    song.set_url(QUrl::fromLocalFile(path));
     return PlaylistItem::NewFromSong(song);
+  }
+
+  static bool DeleteFileAt(const Playlist *playlist, const int row) {
+    return QFile::remove(playlist->item_at(row)->OriginalUrl().toLocalFile());
   }
 
   Playlist *NewFilePlaylist(const QString &name) {
@@ -446,6 +458,10 @@ class PlayerTest : public ::testing::Test {
     player_->PlayAt(row, false, 0, EngineBase::TrackChangeType::Manual, Playlist::AutoScroll::Never, true);
   }
 
+  void InvalidSongRequested(const QUrl &url) { player_->InvalidSongRequested(url); }
+
+  void EnableGreyout() { player_->greyout_ = true; }
+
   QTimer *BookmarkTimer() const { return player_->bookmark_timer_; }
 
   static void RemoveCrossfadeSettings() {
@@ -457,6 +473,7 @@ class PlayerTest : public ::testing::Test {
   }
 
   QTemporaryDir temp_dir_;
+  QString music_dir_;
   TestUrlHandler url_handler_;
   SharedPtr<TaggerClient> tagger_client_;
   QThread *tagger_client_thread_;
@@ -2244,6 +2261,143 @@ TEST_F(PlayerTest, ResumePausedPlaybackUsesBookmark) {
   EXPECT_EQ(1, playlist->current_row());
   EXPECT_EQ(QList<quint64>() << 12000ULL * 1000000ULL, engine->play_offsets);
   EXPECT_EQ(EngineBase::State::Paused, engine->state());
+
+}
+
+TEST_F(PlayerTest, MissingNextIsRemovedAndSkipped) {
+
+  SharedPtr<TestEngine> engine = UseTestEngine();
+  Playlist *playlist = ActivateNewFilePlaylist(u"A"_s);
+  const QUrl third = playlist->item_at(2)->OriginalUrl();
+  PlayRow(0);
+  const int undo_count = playlist->undo_stack()->count();
+  ASSERT_TRUE(DeleteFileAt(playlist, 1));
+
+  player_->Next();
+
+  EXPECT_EQ(2, playlist->rowCount());
+  EXPECT_EQ(third, engine->media_url());
+  EXPECT_EQ(EngineBase::State::Playing, engine->state());
+  EXPECT_EQ(1, playlist->current_row());
+  EXPECT_EQ(undo_count, playlist->undo_stack()->count());
+
+}
+
+TEST_F(PlayerTest, MissingCurrentOnResumeIsRemoved) {
+
+  SharedPtr<TestEngine> engine = UseTestEngine();
+  engine->current_state = EngineBase::State::Idle;
+  Playlist *playlist = NewFilePlaylist(u"A"_s);
+  const QUrl third = playlist->item_at(2)->OriginalUrl();
+  playlist->SetBookmark(1, 30000);
+  ASSERT_TRUE(DeleteFileAt(playlist, 1));
+
+  player_->PlayPause();
+
+  EXPECT_EQ(2, playlist->rowCount());
+  EXPECT_EQ(third, engine->media_url());
+  EXPECT_EQ(QList<quint64>() << 0ULL, engine->play_offsets);
+  EXPECT_EQ(1, playlist->bookmark_row());
+  EXPECT_EQ(0, playlist->bookmark_position_ms());
+
+}
+
+TEST_F(PlayerTest, UnreachableFolderStopsWithoutRemoving) {
+
+  SharedPtr<TestEngine> engine = UseTestEngine();
+  Playlist *playlist = ActivateNewFilePlaylist(u"A"_s);
+  playlist->SetFolders(QStringList() << music_dir_);
+  PlayRow(0);
+  engine->position_nanosec_ = 20'000'000'000LL;
+  player_->SaveBookmark();
+  QSignalSpy spy_error(&*player_, &Player::Error);
+  ASSERT_TRUE(QDir().rename(music_dir_, temp_dir_.filePath(u"moved"_s)));
+
+  player_->Next();
+
+  EXPECT_EQ(3, playlist->rowCount());
+  EXPECT_EQ(EngineBase::State::Idle, engine->state());
+  EXPECT_FALSE(player_->GetCurrentItem());
+  ASSERT_EQ(1, spy_error.count());
+  EXPECT_EQ(u"Can't reach "_s + QDir::cleanPath(music_dir_) + u"; nothing was removed"_s, spy_error.at(0).at(0).toString());
+  EXPECT_EQ(0, playlist->bookmark_row());
+  EXPECT_EQ(20000, playlist->bookmark_position_ms());
+
+}
+
+TEST_F(PlayerTest, AllMissingStopsCleanly) {
+
+  const auto cleanup = qScopeGuard([this]() { sequence_.SetRepeatMode(PlaylistSequence::RepeatMode::Off); });
+  sequence_.SetRepeatMode(PlaylistSequence::RepeatMode::Playlist);
+  SharedPtr<TestEngine> engine = UseTestEngine();
+  Playlist *playlist = ActivateNewFilePlaylist(u"A"_s);
+  PlayRow(0);
+  for (int row = 0; row < playlist->rowCount(); ++row) {
+    ASSERT_TRUE(DeleteFileAt(playlist, row));
+  }
+
+  player_->Next();
+
+  EXPECT_EQ(0, playlist->rowCount());
+  EXPECT_EQ(EngineBase::State::Idle, engine->state());
+  EXPECT_FALSE(player_->GetCurrentItem());
+  EXPECT_EQ(-1, playlist->bookmark_row());
+
+}
+
+TEST_F(PlayerTest, MissingPreviousIsRemovedAndGoesBackwards) {
+
+  SharedPtr<TestEngine> engine = UseTestEngine();
+  Playlist *playlist = ActivateNewFilePlaylist(u"A"_s);
+  const QUrl first = playlist->item_at(0)->OriginalUrl();
+  PlayRow(0);
+  PlayRow(1);
+  PlayRow(2);
+  ASSERT_TRUE(DeleteFileAt(playlist, 1));
+
+  player_->Previous();
+
+  EXPECT_EQ(2, playlist->rowCount());
+  EXPECT_EQ(first, engine->media_url());
+  EXPECT_EQ(0, playlist->current_row());
+
+}
+
+TEST_F(PlayerTest, InvalidSongForMissingFileRemovesItAndContinues) {
+
+  SharedPtr<TestEngine> engine = UseTestEngine();
+  Playlist *playlist = ActivateNewFilePlaylist(u"A"_s);
+  const QUrl first = playlist->item_at(0)->OriginalUrl();
+  const QUrl second = playlist->item_at(1)->OriginalUrl();
+  PlayRow(0);
+  EnableGreyout();
+  QSignalSpy spy_processed(&*player_, &Player::SongChangeRequestProcessed);
+  ASSERT_TRUE(DeleteFileAt(playlist, 0));
+
+  InvalidSongRequested(first);
+
+  EXPECT_EQ(2, playlist->rowCount());
+  EXPECT_EQ(second, engine->media_url());
+  EXPECT_EQ(0, spy_processed.count());
+
+}
+
+TEST_F(PlayerTest, DoesNotPreloadMissingNextFile) {
+
+  SharedPtr<TestEngine> engine = UseTestEngine();
+  Playlist *playlist = ActivateNewFilePlaylist(u"A"_s);
+  const QUrl second = playlist->item_at(1)->OriginalUrl();
+  PlayRow(0);
+
+  TrackAboutToEnd();
+  ASSERT_EQ(QList<QUrl>() << second, engine->preloaded_urls);
+  engine->preloaded_urls.clear();
+  ASSERT_TRUE(DeleteFileAt(playlist, 1));
+
+  TrackAboutToEnd();
+
+  EXPECT_TRUE(engine->preloaded_urls.isEmpty());
+  EXPECT_EQ(3, playlist->rowCount());
 
 }
 
