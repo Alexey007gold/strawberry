@@ -94,6 +94,7 @@ class SystemTrayIcon : public QObject {
   QPixmap playing_icon_;
   QPixmap paused_icon_;
   QPixmap current_state_icon_;
+  bool state_paused_ = false;
   qreal device_pixel_ratio_;
   bool trayicon_progress_;
   int song_progress_;
