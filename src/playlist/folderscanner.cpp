@@ -123,11 +123,26 @@ QString RootOf(const QUrl &url, const QStringList &folders) {
   return QFileInfo(path).absolutePath();
 }
 
+namespace {
+
+bool NearestExistingDirectoryIsListable(const QString &directory, const QString &root) {
+  for (QString current = directory; current != root && IsSameOrDescendant(root, current); current = QFileInfo(current).absolutePath()) {
+    if (QFileInfo::exists(current)) return IsReachable(current);
+  }
+  return true;
+}
+
+}
+
 FolderPlaylistMerge::FileState StateOf(const QUrl &url, const QStringList &folders) {
   if (!url.isLocalFile()) return FolderPlaylistMerge::FileState::Present;
-  if (QFileInfo::exists(QDir::cleanPath(url.toLocalFile()))) return FolderPlaylistMerge::FileState::Present;
+  const QString path = QDir::cleanPath(url.toLocalFile());
+  if (QFileInfo::exists(path)) return FolderPlaylistMerge::FileState::Present;
 
-  return IsReachable(RootOf(url, folders)) ? FolderPlaylistMerge::FileState::Missing : FolderPlaylistMerge::FileState::Unreachable;
+  const QString root = RootOf(url, folders);
+  if (!IsReachable(root)) return FolderPlaylistMerge::FileState::Unreachable;
+
+  return NearestExistingDirectoryIsListable(QFileInfo(path).absolutePath(), root) ? FolderPlaylistMerge::FileState::Missing : FolderPlaylistMerge::FileState::Unreachable;
 }
 
 }
