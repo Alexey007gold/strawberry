@@ -222,6 +222,7 @@ GstEnginePipeline::GstEnginePipeline(QObject *parent)
       pending_seek_ready_previous_state_(GST_STATE_NULL),
       seek_reset_preroll_pending_(false),
       last_known_position_ns_(0),
+      last_known_length_ns_(0),
       next_uri_set_(false),
       next_uri_need_reset_(false),
       next_uri_reset_(false),
@@ -2466,8 +2467,14 @@ GstState GstEnginePipeline::state() const {
 
 qint64 GstEnginePipeline::length() const {
 
+  if (next_uri_set_.load() && last_known_length_ns_.load() > 0) {
+    return last_known_length_ns_.load();
+  }
+
   gint64 value = 0;
-  if (pipeline_) gst_element_query_duration(pipeline_, GST_FORMAT_TIME, &value);
+  if (pipeline_ && gst_element_query_duration(pipeline_, GST_FORMAT_TIME, &value) && value > 0) {
+    last_known_length_ns_.store(value);
+  }
 
   return value;
 

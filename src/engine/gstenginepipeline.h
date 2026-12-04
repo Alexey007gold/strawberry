@@ -444,6 +444,7 @@ class GstEnginePipeline : public QObject {
   // We can only use gst_element_query_position() when the pipeline is in PAUSED nor PLAYING state.
   // Whenever we get a new position (e.g. after a correct call to gst_element_query_position() or after a seek), we store it here so that we can use it when using gst_element_query_position() is not possible.
   mutable std::atomic<gint64> last_known_position_ns_;
+  mutable std::atomic<gint64> last_known_length_ns_;
 
   // Complete the transition to the next song when it starts playing
   std::atomic<bool> next_uri_set_;
