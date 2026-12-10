@@ -20,8 +20,17 @@
 #ifndef GSTPADUTILS_H
 #define GSTPADUTILS_H
 
+#include <QtGlobal>
+
 #include <glib.h>
 #include <gst/gst.h>
+
+#ifdef Q_OS_MACOS
+#  include <algorithm>
+#  include <vector>
+#  include <fcntl.h>
+#  include <unistd.h>
+#endif
 
 // Returns true when the pad has audio caps.
 // Decodebin and uridecodebin can add pads for video, for example cover art, and subtitles, which should not be linked to the audio converter.
@@ -58,5 +67,47 @@ inline bool GstUnlinkSinkPad(GstPad *sinkpad) {
   return success;
 
 }
+
+#ifdef Q_OS_MACOS
+inline gsize GstRepairZeroFilledPages(GstPadProbeInfo *info, const char *location) {
+
+  GstBuffer *buffer = GST_PAD_PROBE_INFO_BUFFER(info);
+  if (!buffer || !location || GST_BUFFER_OFFSET(buffer) == GST_BUFFER_OFFSET_NONE) return 0;
+
+  const guint64 offset = GST_BUFFER_OFFSET(buffer);
+  const guint64 page_size = static_cast<guint64>(getpagesize());
+
+  std::vector<guint8> received(gst_buffer_get_size(buffer));
+  gst_buffer_extract(buffer, 0, received.data(), received.size());
+
+  bool zero_page = false;
+  for (guint64 page = (offset + page_size - 1) / page_size * page_size; !zero_page && page < offset + received.size(); page += page_size) {
+    const auto begin = received.cbegin() + static_cast<std::ptrdiff_t>(page - offset);
+    const auto end = received.cbegin() + static_cast<std::ptrdiff_t>(std::min(page + page_size - offset, static_cast<guint64>(received.size())));
+    zero_page = std::all_of(begin, end, [](const guint8 byte) { return byte == 0; });
+  }
+  if (!zero_page) return 0;
+
+  std::vector<guint8> on_disk(received.size());
+  const int fd = open(location, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return 0;
+  const ssize_t read_bytes = pread(fd, on_disk.data(), on_disk.size(), static_cast<off_t>(offset));
+  close(fd);
+  if (read_bytes != static_cast<ssize_t>(on_disk.size())) return 0;
+
+  gsize differing = 0;
+  for (std::size_t i = 0; i < received.size(); ++i) {
+    if (received[i] != on_disk[i]) ++differing;
+  }
+  if (differing == 0) return 0;
+
+  buffer = gst_buffer_make_writable(buffer);
+  gst_buffer_fill(buffer, 0, on_disk.data(), on_disk.size());
+  GST_PAD_PROBE_INFO_DATA(info) = buffer;
+
+  return differing;
+
+}
+#endif
 
 #endif  // GSTPADUTILS_H

@@ -28,6 +28,9 @@
 #include <cmath>
 #include <mutex>
 #include <algorithm>
+#include <thread>
+#include <fcntl.h>
+#include <unistd.h>
 #include <limits>
 
 #include <glib.h>
@@ -119,7 +122,343 @@ void SetOutputBufferTime(GstElement *element) {
   qLog(Debug) << "Setting output buffer time to" << kOutputBufferTimeUsec << "usec";
   g_object_set(G_OBJECT(element), "buffer-time", kOutputBufferTimeUsec, nullptr);
 }
+
+GstPadProbeReturn RepairZeroFilledPagesProbeCallback(GstPad *pad, GstPadProbeInfo *info, gpointer location) {
+
+  Q_UNUSED(pad)
+
+  const gsize repaired = GstRepairZeroFilledPages(info, static_cast<const char*>(location));
+  if (repaired > 0) {
+    qLog(Warning) << "Re-read" << repaired << "zero-filled bytes at offset" << GST_BUFFER_OFFSET(GST_PAD_PROBE_INFO_BUFFER(info)) << "of" << static_cast<const char*>(location);
+  }
+
+  return GST_PAD_PROBE_OK;
+
+}
+
+void AddRepairZeroFilledPagesProbe(GstElement *source) {
+
+  GstElementFactory *factory = gst_element_get_factory(source);
+  if (!factory || g_strcmp0(GST_OBJECT_NAME(factory), "filesrc") != 0) return;
+
+  gchar *location = nullptr;
+  g_object_get(G_OBJECT(source), "location", &location, nullptr);
+  if (!location) return;
+
+  GstPad *pad = gst_element_get_static_pad(source, "src");
+  if (!pad) {
+    g_free(location);
+    return;
+  }
+
+  gst_pad_add_probe(pad, static_cast<GstPadProbeType>(GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_PUSH | GST_PAD_PROBE_TYPE_PULL), RepairZeroFilledPagesProbeCallback, location, g_free);
+  gst_object_unref(pad);
+
+}
 #endif
+
+constexpr guint64 kSkipDebugChunkBytes = 4ULL * 1024ULL * 1024ULL;
+constexpr gint64 kSkipDebugSourceWaitUsec = 300000;
+constexpr gint64 kSkipDebugSourceJumpBytes = 65536;
+constexpr GstClockTimeDiff kSkipDebugPtsToleranceNsec = 2 * GST_MSECOND;
+constexpr GstClockTimeDiff kSkipDebugSinkLowAheadNsec = 150 * GST_MSECOND;
+constexpr gint64 kSkipDebugSinkSummaryUsec = 10000000;
+
+enum class SkipDebugRole { Source, Parser, Decoder, Queue, Sink };
+
+struct SkipDebugPad {
+  SkipDebugRole role;
+  QByteArray name;
+  guint64 next_offset = GST_BUFFER_OFFSET_NONE;
+  GstClockTime next_pts = GST_CLOCK_TIME_NONE;
+  gint64 last_wall_usec = 0;
+  gint64 summary_wall_usec = 0;
+  GstClockTimeDiff min_ahead = G_MAXINT64;
+  guint64 buffers = 0;
+};
+
+QString SkipDebugQueueLevels(GstPad *pad) {
+
+  GstObject *top = gst_pad_get_parent(pad);
+  while (top) {
+    GstObject *parent = gst_object_get_parent(top);
+    if (!parent) break;
+    gst_object_unref(top);
+    top = parent;
+  }
+  if (!top) return QString();
+  if (!GST_IS_BIN(top)) {
+    gst_object_unref(top);
+    return QString();
+  }
+
+  QStringList levels;
+  GstIterator *it = gst_bin_iterate_recurse(GST_BIN(top));
+  GValue item = G_VALUE_INIT;
+  while (gst_iterator_next(it, &item) == GST_ITERATOR_OK) {
+    GstElement *element = GST_ELEMENT(g_value_get_object(&item));
+    if (g_object_class_find_property(G_OBJECT_GET_CLASS(element), "current-level-time")) {
+      guint64 level_time = 0;
+      guint level_bytes = 0;
+      g_object_get(G_OBJECT(element), "current-level-time", &level_time, "current-level-bytes", &level_bytes, nullptr);
+      levels << QStringLiteral("%1=%2ms/%3B").arg(QString::fromUtf8(GST_OBJECT_NAME(element))).arg(level_time / GST_MSECOND).arg(level_bytes);
+    }
+    g_value_reset(&item);
+  }
+  g_value_unset(&item);
+  gst_iterator_free(it);
+  gst_object_unref(top);
+
+  return levels.join(u' ');
+
+}
+
+void SkipDebugEvent(SkipDebugPad *s, GstEvent *event) {
+
+  switch (GST_EVENT_TYPE(event)) {
+    case GST_EVENT_SEGMENT:{
+      const GstSegment *segment = nullptr;
+      gst_event_parse_segment(event, &segment);
+      qLog(Debug) << "SKIPDBG" << s->name << "segment format" << gst_format_get_name(segment->format) << "start" << segment->start << "position" << segment->position << "rate" << segment->rate;
+      s->next_offset = GST_BUFFER_OFFSET_NONE;
+      s->next_pts = GST_CLOCK_TIME_NONE;
+      break;
+    }
+    case GST_EVENT_GAP:{
+      GstClockTime timestamp = GST_CLOCK_TIME_NONE;
+      GstClockTime duration = GST_CLOCK_TIME_NONE;
+      gst_event_parse_gap(event, &timestamp, &duration);
+      qLog(Debug) << "SKIPDBG" << s->name << "GAP event at" << timestamp << "duration" << duration;
+      break;
+    }
+    case GST_EVENT_FLUSH_START:
+    case GST_EVENT_FLUSH_STOP:
+    case GST_EVENT_STREAM_START:
+    case GST_EVENT_EOS:
+    case GST_EVENT_SEGMENT_DONE:
+      qLog(Debug) << "SKIPDBG" << s->name << "event" << GST_EVENT_TYPE_NAME(event);
+      s->next_offset = GST_BUFFER_OFFSET_NONE;
+      s->next_pts = GST_CLOCK_TIME_NONE;
+      s->last_wall_usec = 0;
+      break;
+    default:
+      break;
+  }
+
+}
+
+void SkipDebugSource(SkipDebugPad *s, GstPad *pad, GstBuffer *buffer, const gint64 now_usec) {
+
+  const guint64 offset = GST_BUFFER_OFFSET(buffer);
+  const gsize size = gst_buffer_get_size(buffer);
+  const gint64 wait_usec = s->last_wall_usec > 0 ? now_usec - s->last_wall_usec : 0;
+  const bool jumped = s->next_offset != GST_BUFFER_OFFSET_NONE && offset != GST_BUFFER_OFFSET_NONE && std::abs(static_cast<gint64>(offset - s->next_offset)) > kSkipDebugSourceJumpBytes;
+  const bool crosses_chunk = offset != GST_BUFFER_OFFSET_NONE && size > 0 && (offset % kSkipDebugChunkBytes == 0 || offset / kSkipDebugChunkBytes != (offset + size - 1) / kSkipDebugChunkBytes);
+
+  if (wait_usec > kSkipDebugSourceWaitUsec || jumped || crosses_chunk) {
+    qLog(Debug) << "SKIPDBG" << s->name << "read offset" << offset << "size" << size << "waited_ms" << wait_usec / 1000 << (jumped ? QStringLiteral("JUMP expected %1").arg(s->next_offset) : QString()) << (crosses_chunk ? "CHUNK" : "") << SkipDebugQueueLevels(pad);
+  }
+
+  if (crosses_chunk && offset > 0) {
+    GstElement *element = gst_pad_get_parent_element(pad);
+    gchar *location = nullptr;
+    if (element) {
+      g_object_get(G_OBJECT(element), "location", &location, nullptr);
+      gst_object_unref(element);
+    }
+    if (location) {
+      GstMapInfo map;
+      if (gst_buffer_map(buffer, &map, GST_MAP_READ)) {
+        QByteArray received(reinterpret_cast<const char*>(map.data), static_cast<qsizetype>(map.size));
+        gst_buffer_unmap(buffer, &map);
+        std::thread([name = s->name, path = QByteArray(location), offset, received]() {
+          std::this_thread::sleep_for(5s);
+          QByteArray reread(received.size(), '\0');
+          qint64 got = -1;
+          const int fd = ::open(path.constData(), O_RDONLY);
+          if (fd >= 0) {
+            got = ::pread(fd, reread.data(), static_cast<size_t>(reread.size()), static_cast<off_t>(offset));
+            ::close(fd);
+          }
+          qint64 first_diff = -1;
+          qint64 last_diff = -1;
+          qint64 diff_bytes = 0;
+          qint64 zero_bytes = 0;
+          for (qsizetype i = 0; i < std::min(received.size(), static_cast<qsizetype>(got)); ++i) {
+            if (received.at(i) == reread.at(i)) continue;
+            if (first_diff < 0) first_diff = i;
+            last_diff = i;
+            ++diff_bytes;
+            if (received.at(i) == '\0') ++zero_bytes;
+          }
+          if (diff_bytes == 0 && got == received.size()) {
+            qLog(Debug) << "SKIPDBG" << name << "VERIFY read offset" << offset << "size" << received.size() << "matches the file";
+          }
+          else {
+            qLog(Debug) << "SKIPDBG" << name << "VERIFY MISMATCH read offset" << offset << "size" << received.size() << "reread" << got << "differing bytes" << diff_bytes << "of which zero in received" << zero_bytes << "first at file offset" << (first_diff < 0 ? -1 : static_cast<qint64>(offset) + first_diff) << "last at" << (last_diff < 0 ? -1 : static_cast<qint64>(offset) + last_diff);
+          }
+        }).detach();
+      }
+      g_free(location);
+    }
+  }
+
+  s->next_offset = offset == GST_BUFFER_OFFSET_NONE ? GST_BUFFER_OFFSET_NONE : offset + size;
+
+}
+
+void SkipDebugTimestamps(SkipDebugPad *s, GstBuffer *buffer) {
+
+  const GstClockTime pts = GST_BUFFER_PTS(buffer);
+  const GstClockTime duration = GST_BUFFER_DURATION(buffer);
+  const guint64 offset = GST_BUFFER_OFFSET(buffer);
+  const gsize size = gst_buffer_get_size(buffer);
+
+  if (GST_BUFFER_FLAG_IS_SET(buffer, GST_BUFFER_FLAG_DISCONT) || GST_BUFFER_FLAG_IS_SET(buffer, GST_BUFFER_FLAG_RESYNC) || GST_BUFFER_FLAG_IS_SET(buffer, GST_BUFFER_FLAG_GAP)) {
+    qLog(Debug) << "SKIPDBG" << s->name << "flags" << (GST_BUFFER_FLAG_IS_SET(buffer, GST_BUFFER_FLAG_DISCONT) ? "DISCONT" : "") << (GST_BUFFER_FLAG_IS_SET(buffer, GST_BUFFER_FLAG_RESYNC) ? "RESYNC" : "") << (GST_BUFFER_FLAG_IS_SET(buffer, GST_BUFFER_FLAG_GAP) ? "GAP" : "") << "pts" << pts << "offset" << offset;
+  }
+
+  if (GST_CLOCK_TIME_IS_VALID(pts) && GST_CLOCK_TIME_IS_VALID(s->next_pts)) {
+    const GstClockTimeDiff diff = GST_CLOCK_DIFF(s->next_pts, pts);
+    if (diff > kSkipDebugPtsToleranceNsec || diff < -kSkipDebugPtsToleranceNsec) {
+      qLog(Debug) << "SKIPDBG" << s->name << "PTS step" << diff / GST_USECOND << "us at pts" << pts << "offset" << offset;
+    }
+  }
+
+  if (s->role == SkipDebugRole::Parser && offset != GST_BUFFER_OFFSET_NONE) {
+    if (s->next_offset != GST_BUFFER_OFFSET_NONE && offset != s->next_offset) {
+      qLog(Debug) << "SKIPDBG" << s->name << "BYTES SKIPPED" << static_cast<gint64>(offset - s->next_offset) << "expected offset" << s->next_offset << "got" << offset << "pts" << pts;
+    }
+    if (size > 0 && offset / kSkipDebugChunkBytes != (offset + size - 1) / kSkipDebugChunkBytes) {
+      qLog(Debug) << "SKIPDBG" << s->name << "frame across chunk boundary offset" << offset << "size" << size << "pts" << pts;
+    }
+    s->next_offset = offset + size;
+  }
+
+  s->next_pts = GST_CLOCK_TIME_IS_VALID(pts) && GST_CLOCK_TIME_IS_VALID(duration) ? pts + duration : GST_CLOCK_TIME_NONE;
+
+}
+
+void SkipDebugSinkLateness(SkipDebugPad *s, GstPad *pad, GstBuffer *buffer, const gint64 now_usec) {
+
+  const GstClockTime pts = GST_BUFFER_PTS(buffer);
+  if (!GST_CLOCK_TIME_IS_VALID(pts)) return;
+
+  GstElement *element = gst_pad_get_parent_element(pad);
+  if (!element) return;
+  GstClock *clock = GST_STATE(element) == GST_STATE_PLAYING ? gst_element_get_clock(element) : nullptr;
+  GstEvent *segment_event = clock ? gst_pad_get_sticky_event(pad, GST_EVENT_SEGMENT, 0) : nullptr;
+  if (segment_event) {
+    const GstSegment *segment = nullptr;
+    gst_event_parse_segment(segment_event, &segment);
+    const GstClockTime running_time = gst_segment_to_running_time(segment, GST_FORMAT_TIME, pts);
+    const GstClockTime clock_running_time = gst_clock_get_time(clock) - gst_element_get_base_time(element);
+    if (GST_CLOCK_TIME_IS_VALID(running_time)) {
+      const GstClockTimeDiff ahead = GST_CLOCK_DIFF(clock_running_time, running_time);
+      s->min_ahead = std::min(s->min_ahead, ahead);
+      if (ahead < kSkipDebugSinkLowAheadNsec) {
+        qLog(Debug) << "SKIPDBG" << s->name << "LATE buffer ahead_ms" << ahead / GST_MSECOND << "pts" << pts << SkipDebugQueueLevels(pad);
+      }
+    }
+    gst_event_unref(segment_event);
+  }
+  if (clock) gst_object_unref(clock);
+  gst_object_unref(element);
+
+  ++s->buffers;
+  if (s->summary_wall_usec == 0) s->summary_wall_usec = now_usec;
+  if (now_usec - s->summary_wall_usec >= kSkipDebugSinkSummaryUsec) {
+    qLog(Debug) << "SKIPDBG" << s->name << "summary buffers" << s->buffers << "min_ahead_ms" << (s->min_ahead == G_MAXINT64 ? -1 : s->min_ahead / GST_MSECOND) << SkipDebugQueueLevels(pad);
+    s->summary_wall_usec = now_usec;
+    s->min_ahead = G_MAXINT64;
+    s->buffers = 0;
+  }
+
+}
+
+GstPadProbeReturn SkipDebugProbeCallback(GstPad *pad, GstPadProbeInfo *info, gpointer data) {
+
+  SkipDebugPad *s = static_cast<SkipDebugPad*>(data);
+
+  if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_EVENT_BOTH) {
+    SkipDebugEvent(s, GST_PAD_PROBE_INFO_EVENT(info));
+    return GST_PAD_PROBE_OK;
+  }
+
+  GstBuffer *buffer = GST_PAD_PROBE_INFO_BUFFER(info);
+  if (!buffer) return GST_PAD_PROBE_OK;
+
+  const gint64 now_usec = g_get_monotonic_time();
+  if (s->role == SkipDebugRole::Source) {
+    SkipDebugSource(s, pad, buffer, now_usec);
+  }
+  else {
+    SkipDebugTimestamps(s, buffer);
+    if (s->role == SkipDebugRole::Sink) SkipDebugSinkLateness(s, pad, buffer, now_usec);
+  }
+  s->last_wall_usec = now_usec;
+
+  return GST_PAD_PROBE_OK;
+
+}
+
+void SkipDebugAttach(GstElement *element) {
+
+  if (g_object_get_data(G_OBJECT(element), "skipdbg")) return;
+
+  GstElementFactory *factory = gst_element_get_factory(element);
+  const QByteArray factory_name = factory ? QByteArray(GST_OBJECT_NAME(factory)) : QByteArray();
+  const QByteArray klass = QByteArray(gst_element_class_get_metadata(GST_ELEMENT_GET_CLASS(element), GST_ELEMENT_METADATA_KLASS));
+
+  SkipDebugRole role = SkipDebugRole::Source;
+  const char *pad_name = "src";
+  if (factory_name == "filesrc") role = SkipDebugRole::Source;
+  else if (klass.contains("Parser") && klass.contains("Audio")) role = SkipDebugRole::Parser;
+  else if (klass.contains("Decoder") && klass.contains("Audio")) role = SkipDebugRole::Decoder;
+  else if (factory_name == "queue2") role = SkipDebugRole::Queue;
+  else if (klass.contains("Sink") && klass.contains("Audio") && !GST_IS_BIN(element)) {
+    role = SkipDebugRole::Sink;
+    pad_name = "sink";
+  }
+  else return;
+
+  GstPad *pad = gst_element_get_static_pad(element, pad_name);
+  if (!pad) return;
+
+  g_object_set_data(G_OBJECT(element), "skipdbg", GINT_TO_POINTER(1));
+  SkipDebugPad *s = new SkipDebugPad;
+  s->role = role;
+  s->name = QByteArray(GST_OBJECT_NAME(element)) + '(' + factory_name + ')';
+  qLog(Debug) << "SKIPDBG attached to" << s->name;
+
+  const GstPadProbeType mask = static_cast<GstPadProbeType>(GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM | GST_PAD_PROBE_TYPE_EVENT_FLUSH | GST_PAD_PROBE_TYPE_PUSH | GST_PAD_PROBE_TYPE_PULL);
+  gst_pad_add_probe(pad, mask, SkipDebugProbeCallback, s, [](gpointer data) { delete static_cast<SkipDebugPad*>(data); });
+  gst_object_unref(pad);
+
+}
+
+void SkipDebugElementAdded(GstBin *bin, GstBin *sub_bin, GstElement *element, gpointer data) {
+
+  Q_UNUSED(bin)
+  Q_UNUSED(sub_bin)
+  Q_UNUSED(data)
+
+  SkipDebugAttach(element);
+
+}
+
+void SkipDebugAttachExisting(GstElement *bin) {
+
+  GstIterator *it = gst_bin_iterate_recurse(GST_BIN(bin));
+  GValue item = G_VALUE_INIT;
+  while (gst_iterator_next(it, &item) == GST_ITERATOR_OK) {
+    SkipDebugAttach(GST_ELEMENT(g_value_get_object(&item)));
+    g_value_reset(&item);
+  }
+  g_value_unset(&item);
+  gst_iterator_free(it);
+
+}
 
 bool HasOutputVolume(GstElement *element) {
   if (GST_IS_STREAM_VOLUME(element)) return true;
@@ -635,6 +974,9 @@ bool GstEnginePipeline::InitFromUrl(const QUrl &media_url, const QUrl &stream_ur
   about_to_finish_cb_id_ = CHECKED_GCONNECT(G_OBJECT(pipeline_), "about-to-finish", &AboutToFinishCallback, this);
 
   if (!InitAudioBin(error)) return false;
+
+  g_signal_connect(G_OBJECT(pipeline_), "deep-element-added", G_CALLBACK(SkipDebugElementAdded), nullptr);
+  SkipDebugAttachExisting(audiobin_);
 
 #ifdef Q_OS_WIN32
   if (volume_enabled_ && !volume_ && volume_sw_) {
@@ -1291,6 +1633,7 @@ void GstEnginePipeline::SourceSetupCallback(GstElement *playbin, GstElement *sou
 
   qLog(Debug) << "Pipeline" << instance->id() << "source-setup, source element is" << G_OBJECT_TYPE_NAME(source);
 
+
   {
     QMutexLocker l(&instance->mutex_source_device_);
     if (g_object_class_find_property(G_OBJECT_GET_CLASS(source), "device") && !instance->source_device().isEmpty()) {
@@ -1316,6 +1659,10 @@ void GstEnginePipeline::SourceSetupCallback(GstElement *playbin, GstElement *sou
     qLog(Debug) << "Enabling automatic redirect";
     g_object_set(source, "automatic-redirect", TRUE, nullptr);
   }
+
+#ifdef Q_OS_MACOS
+  AddRepairZeroFilledPagesProbe(source);
+#endif
 
   {
     QMutexLocker l(&instance->mutex_proxy_);
