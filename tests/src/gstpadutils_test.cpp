@@ -24,6 +24,12 @@
 #include <gst/gst.h>
 
 #include <QtGlobal>
+#include <QByteArray>
+
+#ifdef Q_OS_MACOS
+#  include <glib/gstdio.h>
+#  include <unistd.h>
+#endif
 
 #include "engine/gstpadutils.h"
 
@@ -108,5 +114,127 @@ TEST_F(GstPadUtilsTest, UnlinkSinkPadWhichIsNotLinked) {
   EXPECT_EQ(0, critical_count);
 
 }
+
+#ifdef Q_OS_MACOS
+class GstRepairZeroFilledPagesTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+
+    gst_init(nullptr, nullptr);
+    page_size_ = static_cast<gsize>(getpagesize());
+    file_data_ = QByteArray(static_cast<qsizetype>(page_size_ * 4), Qt::Uninitialized);
+    for (qsizetype i = 0; i < file_data_.size(); ++i) {
+      file_data_[i] = static_cast<char>(i % 251 + 1);
+    }
+    WriteFile();
+
+  }
+
+  void TearDown() override {
+    g_unlink(path_);
+    g_free(path_);
+  }
+
+  void WriteFile() {
+    if (path_) {
+      g_unlink(path_);
+      g_free(path_);
+    }
+    const int fd = g_file_open_tmp("gstpadutils-XXXXXX", &path_, nullptr);
+    ASSERT_GE(fd, 0);
+    close(fd);
+    ASSERT_TRUE(g_file_set_contents(path_, file_data_.constData(), file_data_.size(), nullptr));
+  }
+
+  GstBuffer *ReadBuffer(const gsize offset, const gsize size) const {
+    GstBuffer *buffer = gst_buffer_new_memdup(file_data_.constData() + offset, size);
+    GST_BUFFER_OFFSET(buffer) = offset;
+    return buffer;
+  }
+
+  static QByteArray Contents(GstBuffer *buffer) {
+    QByteArray contents(static_cast<qsizetype>(gst_buffer_get_size(buffer)), Qt::Uninitialized);
+    gst_buffer_extract(buffer, 0, contents.data(), static_cast<gsize>(contents.size()));
+    return contents;
+  }
+
+  static void ZeroFrom(GstBuffer *buffer, const gsize from) {
+    gst_buffer_memset(buffer, from, 0, gst_buffer_get_size(buffer) - from);
+  }
+
+  gsize page_size_ = 0;
+  QByteArray file_data_;
+  gchar *path_ = nullptr;
+};
+
+TEST_F(GstRepairZeroFilledPagesTest, ZerosFromPageBoundaryToEndAreReReadFromFile) {
+
+  const gsize offset = page_size_ / 2;
+  const gsize size = page_size_ * 2;
+  GstBuffer *buffer = ReadBuffer(offset, size);
+  ZeroFrom(buffer, page_size_ - offset);
+
+  GstPadProbeInfo info{};
+  info.type = GST_PAD_PROBE_TYPE_BUFFER;
+  info.data = buffer;
+
+  EXPECT_EQ(size - (page_size_ - offset), GstRepairZeroFilledPages(&info, path_));
+  EXPECT_EQ(file_data_.mid(static_cast<qsizetype>(offset), static_cast<qsizetype>(size)), Contents(GST_PAD_PROBE_INFO_BUFFER(&info)));
+  EXPECT_EQ(offset, GST_BUFFER_OFFSET(GST_PAD_PROBE_INFO_BUFFER(&info)));
+
+  gst_buffer_unref(GST_PAD_PROBE_INFO_BUFFER(&info));
+
+}
+
+TEST_F(GstRepairZeroFilledPagesTest, ShortZeroTailPastPageBoundaryIsReReadFromFile) {
+
+  const gsize offset = page_size_ - 1000;
+  const gsize size = 1100;
+  GstBuffer *buffer = ReadBuffer(offset, size);
+  ZeroFrom(buffer, 1000);
+
+  GstPadProbeInfo info{};
+  info.type = GST_PAD_PROBE_TYPE_BUFFER;
+  info.data = buffer;
+
+  EXPECT_EQ(100U, GstRepairZeroFilledPages(&info, path_));
+  EXPECT_EQ(file_data_.mid(static_cast<qsizetype>(offset), static_cast<qsizetype>(size)), Contents(GST_PAD_PROBE_INFO_BUFFER(&info)));
+
+  gst_buffer_unref(GST_PAD_PROBE_INFO_BUFFER(&info));
+
+}
+
+TEST_F(GstRepairZeroFilledPagesTest, BufferWithoutZeroPageIsKept) {
+
+  GstBuffer *buffer = ReadBuffer(page_size_ / 2, page_size_ * 2);
+
+  GstPadProbeInfo info{};
+  info.type = GST_PAD_PROBE_TYPE_BUFFER;
+  info.data = buffer;
+
+  EXPECT_EQ(0U, GstRepairZeroFilledPages(&info, path_));
+  EXPECT_EQ(buffer, GST_PAD_PROBE_INFO_BUFFER(&info));
+
+  gst_buffer_unref(buffer);
+
+}
+
+TEST_F(GstRepairZeroFilledPagesTest, ZerosInFileAreKept) {
+
+  file_data_.replace(static_cast<qsizetype>(page_size_), static_cast<qsizetype>(page_size_), QByteArray(static_cast<qsizetype>(page_size_), '\0'));
+  WriteFile();
+  GstBuffer *buffer = ReadBuffer(page_size_ / 2, page_size_ * 2);
+
+  GstPadProbeInfo info{};
+  info.type = GST_PAD_PROBE_TYPE_BUFFER;
+  info.data = buffer;
+
+  EXPECT_EQ(0U, GstRepairZeroFilledPages(&info, path_));
+  EXPECT_EQ(buffer, GST_PAD_PROBE_INFO_BUFFER(&info));
+
+  gst_buffer_unref(buffer);
+
+}
+#endif
 
 }  // namespace
