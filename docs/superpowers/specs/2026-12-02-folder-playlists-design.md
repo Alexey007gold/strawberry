@@ -26,7 +26,7 @@ Success: the owner can switch between several folder playlists for weeks, refres
    - new files are inserted using the neighbour rule (below);
    - files that no longer exist on disk are removed (this applies to every item in the playlist, including files added individually, not just folder files);
    - every other item keeps its current position, including files whose mtime changed since they were added.
-5. Neighbour rule (used by refresh and by adding a folder to a non-empty playlist). Each new file is inserted directly after the existing playlist item with the closest older-or-equal mtime. If no existing item is older, it is inserted before the item with the closest newer mtime, else appended. Multiple new files landing on the same neighbour keep ascending-mtime order among themselves. Example: `D A B C` (D moved to top by hand, dates A=1 B=2 C=3 D=4), new E with date 2.5 → `D A B E C`; new F with date 5 → right after D.
+5. Neighbour rule (used by refresh and by adding a folder to a non-empty playlist). Files are placed by mtime, or by the playlist's saved sort column when its order matches that column better than it matches mtime (owner decision). The playlist's direction is that of its longest run of items in that order (on a tie, the indicator's direction). Items outside that run were moved by hand and are ignored (owner decision). In oldest-first terms, each new file goes directly after the newest run item with an older-or-equal mtime; if it is at least as new as the whole run it goes to the end of the playlist, and if it is older than the whole run it goes to the start. Newest-first is the mirror image. Example: `D A B C` (D moved to top by hand, dates A=1 B=2 C=3 D=4), new E with date 2.5 → `D A B E C`; new F with date 5 → after C, at the end.
    - Owner decision: when a folder is dropped at a specific row, the drop position is ignored and the neighbour rule is applied, so the result equals what a later refresh would produce.
 6. Mirroring. A playlist mirrors its folders. Deleting a track from the playlist while the file still exists on disk only hides it until the next refresh, which re-adds it (owner decision). To permanently exclude a file the owner deletes or moves it on disk.
    - Owner decision: Clear playlist, and any add action that replaces the playlist's contents, also forget the playlist's remembered folders.
@@ -87,7 +87,7 @@ Also rejected: writing a new player from scratch (owner chose Strawberry to keep
 
 ## Calls made by the assistant (owner can override)
 
-- Oldest first by default. Clicking the Date modified column header still re-sorts once, as today. The neighbour rule always reasons in ascending mtime, so after a manual descending sort the placement of new files may look odd; acceptable for now.
+- Oldest first by default. Clicking the Date modified column header still re-sorts once, as today.
 - Files considered: only extensions accepted by `Song::kAcceptedExtensions` (what Strawberry already accepts); images, text, etc. ignored.
 - mtime source: read with a filesystem stat at scan time rather than waiting for the asynchronous tag read, so ordering is correct immediately.
 - Overlapping folders: adding a parent of a remembered folder replaces the child; adding a child of a remembered folder adds nothing new to the list (files are still merged).

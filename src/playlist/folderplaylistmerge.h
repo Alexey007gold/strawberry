@@ -29,11 +29,11 @@ struct Result {
   QList<QUrl> added;
 };
 
+using Less = std::function<bool(const FileEntry&, const FileEntry&)>;
+
 void SortOlderFirst(QList<FileEntry> &entries);
 
-qsizetype InsertionIndex(const QList<qint64> &mtimes_in_order, const qint64 new_mtime);
-
-Result Merge(const QList<FileEntry> &existing_in_order, const QList<FileEntry> &scanned, const std::function<FileState(const QUrl&)> &state_of_unscanned);
+Result Merge(const QList<FileEntry> &existing_in_order, const QList<FileEntry> &scanned, const std::function<FileState(const QUrl&)> &state_of_unscanned, const Less &column_less = Less(), const bool descending_on_tie = false);
 
 }
 

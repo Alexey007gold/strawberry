@@ -1312,6 +1312,7 @@ struct Playlist::FolderScanResult {
   QList<FolderPlaylistMerge::FileEntry> scanned;
   QStringList unreachable;
   QHash<QUrl, FolderPlaylistMerge::FileState> states;
+  QHash<QUrl, Song> tagged_songs;
 };
 
 void Playlist::SetFolders(const QStringList &folders) {
@@ -1431,7 +1432,7 @@ void Playlist::MoveBookmarkBeforeRemoval(const int row, const int count) {
 
 }
 
-Playlist::FolderScanResult Playlist::ScanFolders(const QStringList &folders, const QList<QUrl> &unscanned_urls) {
+Playlist::FolderScanResult Playlist::ScanFolders(const QStringList &folders, const QList<QUrl> &unscanned_urls, const SharedPtr<TaggerClient> tagger_client) {
 
   const auto is_in_folder = [](const QString &folder, const QString &path) {
     return path == folder || path.startsWith(folder.endsWith(u'/') ? folder : folder + u'/');
@@ -1458,6 +1459,17 @@ Playlist::FolderScanResult Playlist::ScanFolders(const QStringList &folders, con
       if (scanned_urls.contains(entry.url)) continue;
       scanned_urls.insert(entry.url);
       result.scanned << entry;
+    }
+  }
+
+  if (tagger_client) {
+    const QSet<QUrl> existing_urls(unscanned_urls.cbegin(), unscanned_urls.cend());
+    for (const FolderPlaylistMerge::FileEntry &entry : std::as_const(result.scanned)) {
+      if (existing_urls.contains(entry.url)) continue;
+      const QString filename = entry.url.toLocalFile();
+      Song song;
+      song.InitFromFilePartial(filename, QFileInfo(filename));
+      if (tagger_client->ReadFileBlocking(filename, song).success()) result.tagged_songs.insert(entry.url, song);
     }
   }
 
@@ -1492,7 +1504,8 @@ void Playlist::ScanFoldersAsync(const QStringList &folders, const QList<QUrl> &u
     done(result);
   });
   AddPendingInsert(watcher);
-  watcher->setFuture(QtConcurrent::run(&Playlist::ScanFolders, folders, unscanned_urls));
+  const bool needs_tags = is_sorted_ && sort_column_ != Column::DateModified;
+  watcher->setFuture(QtConcurrent::run(&Playlist::ScanFolders, folders, unscanned_urls, needs_tags ? tagger_client_ : SharedPtr<TaggerClient>()));
 
 }
 
@@ -1504,7 +1517,7 @@ void Playlist::InsertFolders(const QStringList &folders, const bool play_now, co
       remembered_folders = FolderScanner::AddFolder(remembered_folders, folder);
     }
     SetFolders(remembered_folders);
-    ApplyFolderMerge(result.scanned, [](const QUrl&) { return FolderPlaylistMerge::FileState::Present; }, enqueue, enqueue_next, signal);
+    ApplyFolderMerge(result, [](const QUrl&) { return FolderPlaylistMerge::FileState::Present; }, enqueue, enqueue_next, signal);
     if (!play_now) return;
     QSet<QUrl> scanned_urls;
     for (const FolderPlaylistMerge::FileEntry &entry : result.scanned) {
@@ -1537,7 +1550,7 @@ void Playlist::Refresh() {
     const auto state_of_unscanned = [&result](const QUrl &url) {
       return result.states.value(url, FolderPlaylistMerge::FileState::Present);
     };
-    ApplyFolderMerge(result.scanned, state_of_unscanned, false, false, false);
+    ApplyFolderMerge(result, state_of_unscanned, false, false, false);
     if (!result.unreachable.isEmpty()) {
       Q_EMIT Error(tr("Skipped unreachable folder(s): %1").arg(result.unreachable.join(", "_L1)));
     }
@@ -1546,7 +1559,19 @@ void Playlist::Refresh() {
 
 }
 
-void Playlist::ApplyFolderMerge(const QList<FolderPlaylistMerge::FileEntry> &scanned, const std::function<FolderPlaylistMerge::FileState(const QUrl&)> &state_of_unscanned, const bool enqueue, const bool enqueue_next, const bool signal) {
+bool Playlist::SortsBefore(const PlaylistItemPtr &a, const PlaylistItemPtr &b) const {
+
+  const QList<Column> columns = sort_column_ == Column::Album ? QList<Column>{ Column::Album, Column::Disc, Column::Track } : QList<Column>{ sort_column_ };
+  for (const Column column : columns) {
+    if (CompareItems(column, Qt::AscendingOrder, a, b)) return true;
+    if (CompareItems(column, Qt::AscendingOrder, b, a)) return false;
+  }
+
+  return false;
+
+}
+
+void Playlist::ApplyFolderMerge(const FolderScanResult &scan, const std::function<FolderPlaylistMerge::FileState(const QUrl&)> &state_of_unscanned, const bool enqueue, const bool enqueue_next, const bool signal) {
 
   QList<FolderPlaylistMerge::FileEntry> existing;
   existing.reserve(items_.count());
@@ -1561,7 +1586,26 @@ void Playlist::ApplyFolderMerge(const QList<FolderPlaylistMerge::FileEntry> &sca
     items_by_url[entry.url] << item;
   }
 
-  const FolderPlaylistMerge::Result result = FolderPlaylistMerge::Merge(existing, scanned, state_of_unscanned);
+  QHash<QUrl, PlaylistItemPtr> new_items;
+  for (const FolderPlaylistMerge::FileEntry &entry : scan.scanned) {
+    if (items_by_url.contains(entry.url)) continue;
+    const QString filename = entry.url.toLocalFile();
+    Song song = scan.tagged_songs.value(entry.url);
+    if (!scan.tagged_songs.contains(entry.url)) song.InitFromFilePartial(filename, QFileInfo(filename));
+    song.set_filesize(entry.size);
+    song.set_mtime(entry.mtime);
+    new_items.insert(entry.url, make_shared<SongPlaylistItem>(song, signal));
+  }
+
+  FolderPlaylistMerge::Less column_less;
+  if (is_sorted_ && sort_column_ != Column::DateModified) {
+    column_less = [this, &items_by_url, &new_items](const FolderPlaylistMerge::FileEntry &a, const FolderPlaylistMerge::FileEntry &b) {
+      const auto item_of = [&items_by_url, &new_items](const QUrl &url) { return new_items.contains(url) ? new_items.value(url) : items_by_url.value(url).first(); };
+      return SortsBefore(item_of(a.url), item_of(b.url));
+    };
+  }
+
+  const FolderPlaylistMerge::Result result = FolderPlaylistMerge::Merge(existing, scan.scanned, state_of_unscanned, column_less, is_sorted_ && sort_order_ == Qt::DescendingOrder);
   if (result.added.isEmpty() && result.removed.isEmpty() && result.renamed.isEmpty()) return;
 
   const QSet<QUrl> added_urls(result.added.cbegin(), result.added.cend());
@@ -1577,12 +1621,7 @@ void Playlist::ApplyFolderMerge(const QList<FolderPlaylistMerge::FileEntry> &sca
   bool bookmark_renamed = false;
   for (const FolderPlaylistMerge::FileEntry &entry : result.order) {
     if (added_urls.contains(entry.url)) {
-      const QString filename = entry.url.toLocalFile();
-      Song song;
-      song.InitFromFilePartial(filename, QFileInfo(filename));
-      song.set_filesize(entry.size);
-      song.set_mtime(entry.mtime);
-      const PlaylistItemPtr item = make_shared<SongPlaylistItem>(song, signal);
+      const PlaylistItemPtr item = new_items.value(entry.url);
       final_items << item;
       added_items << item;
       reload_items << item;

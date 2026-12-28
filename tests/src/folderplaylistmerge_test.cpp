@@ -70,7 +70,31 @@ TEST(FolderPlaylistMergeTest, SpecExampleNewest) {
   QList<FileEntry> scanned = HandOrdered();
   scanned << Entry(u"F"_s, 50);
   const Result result = Merge(HandOrdered(), scanned, kAllPresent);
-  EXPECT_EQ(Names(result.order), QStringList({ u"D"_s, u"F"_s, u"A"_s, u"B"_s, u"C"_s }));
+  EXPECT_EQ(Names(result.order), QStringList({ u"D"_s, u"A"_s, u"B"_s, u"C"_s, u"F"_s }));
+}
+
+TEST(FolderPlaylistMergeTest, NewestFirstPlaylistGetsNewerFilesOnTop) {
+  const QList<FileEntry> existing = { Entry(u"C"_s, 30), Entry(u"B"_s, 20), Entry(u"A"_s, 10) };
+  const QList<FileEntry> scanned = QList<FileEntry>(existing) << Entry(u"E"_s, 50) << Entry(u"D"_s, 40) << Entry(u"M"_s, 25) << Entry(u"Z"_s, 5);
+  const Result result = Merge(existing, scanned, kAllPresent);
+  EXPECT_EQ(Names(result.order), QStringList({ u"E"_s, u"D"_s, u"C"_s, u"M"_s, u"B"_s, u"A"_s, u"Z"_s }));
+}
+
+TEST(FolderPlaylistMergeTest, NewestFirstPlaylistPutsNewestOnTopDespiteHandPlacedTrack) {
+  const QList<FileEntry> existing = { Entry(u"C"_s, 30), Entry(u"B"_s, 20), Entry(u"F"_s, 60), Entry(u"A"_s, 10) };
+  const QList<FileEntry> scanned = QList<FileEntry>(existing) << Entry(u"Y"_s, 80) << Entry(u"X"_s, 70);
+  const Result result = Merge(existing, scanned, kAllPresent);
+  EXPECT_EQ(Names(result.order), QStringList({ u"Y"_s, u"X"_s, u"C"_s, u"B"_s, u"F"_s, u"A"_s }));
+}
+
+TEST(FolderPlaylistMergeTest, ColumnIsUsedOnlyWhenTheOrderMatchesItBetterThanDates) {
+  const Less by_name = [](const FileEntry &a, const FileEntry &b) { return a.url.fileName() < b.url.fileName(); };
+  const QList<FileEntry> by_date = { Entry(u"n"_s, 40), Entry(u"b"_s, 30), Entry(u"x"_s, 20), Entry(u"a"_s, 10) };
+  const Result dated = Merge(by_date, QList<FileEntry>(by_date) << Entry(u"c"_s, 50), kAllPresent, by_name, false);
+  EXPECT_EQ(Names(dated.order), QStringList({ u"c"_s, u"n"_s, u"b"_s, u"x"_s, u"a"_s }));
+  const QList<FileEntry> named = { Entry(u"e"_s, 30), Entry(u"c"_s, 10), Entry(u"b"_s, 50), Entry(u"a"_s, 20) };
+  const Result sorted = Merge(named, QList<FileEntry>(named) << Entry(u"d"_s, 99), kAllPresent, by_name, false);
+  EXPECT_EQ(Names(sorted.order), QStringList({ u"e"_s, u"d"_s, u"c"_s, u"b"_s, u"a"_s }));
 }
 
 TEST(FolderPlaylistMergeTest, EmptyPlaylistSortsAscending) {
@@ -80,11 +104,11 @@ TEST(FolderPlaylistMergeTest, EmptyPlaylistSortsAscending) {
   EXPECT_EQ(Names(result.added), QStringList({ u"a"_s, u"b"_s, u"c"_s }));
 }
 
-TEST(FolderPlaylistMergeTest, OlderThanAllGoesBeforeClosestNewer) {
-  const QList<FileEntry> existing = { Entry(u"B"_s, 20), Entry(u"A"_s, 10) };
-  const QList<FileEntry> scanned = { Entry(u"A"_s, 10), Entry(u"B"_s, 20), Entry(u"Z"_s, 5) };
+TEST(FolderPlaylistMergeTest, OlderThanAllGoesToTheOldestEnd) {
+  const QList<FileEntry> existing = { Entry(u"B"_s, 20), Entry(u"A"_s, 10), Entry(u"C"_s, 30) };
+  const QList<FileEntry> scanned = QList<FileEntry>(existing) << Entry(u"Z"_s, 5);
   const Result result = Merge(existing, scanned, kAllPresent);
-  EXPECT_EQ(Names(result.order), QStringList({ u"B"_s, u"Z"_s, u"A"_s }));
+  EXPECT_EQ(Names(result.order), QStringList({ u"Z"_s, u"B"_s, u"A"_s, u"C"_s }));
 }
 
 TEST(FolderPlaylistMergeTest, SeveralNewOnSameNeighbourKeepAscending) {
@@ -172,13 +196,13 @@ TEST(FolderPlaylistMergeTest, AmbiguousRenameFallsBack) {
   EXPECT_EQ(Names(result.removed), QStringList({ u"B1"_s, u"B2"_s }));
   EXPECT_TRUE(result.renamed.isEmpty());
   EXPECT_EQ(Names(result.added), QStringList({ u"N"_s }));
-  EXPECT_EQ(Names(result.order), QStringList({ u"C"_s, u"A"_s, u"N"_s }));
+  EXPECT_EQ(Names(result.order), QStringList({ u"C"_s, u"N"_s, u"A"_s }));
 }
 
-TEST(FolderPlaylistMergeTest, InsertionIndexNeighbourRule) {
-  EXPECT_EQ(InsertionIndex({}, 5), 0);
-  EXPECT_EQ(InsertionIndex({ 40, 10, 20, 30 }, 25), 3);
-  EXPECT_EQ(InsertionIndex({ 40, 10, 20, 30 }, 50), 1);
-  EXPECT_EQ(InsertionIndex({ 20, 10 }, 5), 1);
-  EXPECT_EQ(InsertionIndex({ 10, 10, 10 }, 10), 3);
+TEST(FolderPlaylistMergeTest, HandMovedTracksAreIgnored) {
+  const QList<FileEntry> existing = { Entry(u"A"_s, 10), Entry(u"H"_s, 100), Entry(u"B"_s, 20), Entry(u"C"_s, 30), Entry(u"L"_s, 1) };
+  const QList<FileEntry> scanned = QList<FileEntry>(existing) << Entry(u"M"_s, 25) << Entry(u"N"_s, 150);
+  const Result result = Merge(existing, scanned, kAllPresent);
+  EXPECT_EQ(Names(result.order), QStringList({ u"A"_s, u"H"_s, u"B"_s, u"M"_s, u"C"_s, u"L"_s, u"N"_s }));
+  EXPECT_EQ(Names(result.added), QStringList({ u"M"_s, u"N"_s }));
 }

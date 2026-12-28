@@ -544,13 +544,14 @@ class Playlist : public QAbstractListModel {
   // Loads the metadata of the items in the playlist which only have the filename, since their playlist was closed, or they were copied, before it was loaded.
   void LoadMissingMetadata(const PlaylistItemPtrList &items);
   struct FolderScanResult;
-  static FolderScanResult ScanFolders(const QStringList &folders, const QList<QUrl> &unscanned_urls);
+  static FolderScanResult ScanFolders(const QStringList &folders, const QList<QUrl> &unscanned_urls, const SharedPtr<TaggerClient> tagger_client);
+  bool SortsBefore(const PlaylistItemPtr &a, const PlaylistItemPtr &b) const;
   void ScanFoldersAsync(const QStringList &folders, const QList<QUrl> &unscanned_urls, const std::function<void(const FolderScanResult&)> &done);
   void InsertFolders(const QStringList &folders, const bool play_now, const bool enqueue, const bool enqueue_next, const bool signal);
   bool BookmarkMatches(const PlaylistItemPtr &item) const;
   bool SaveBookmark();
   void MoveBookmarkBeforeRemoval(const int row, const int count);
-  void ApplyFolderMerge(const QList<FolderPlaylistMerge::FileEntry> &scanned, const std::function<FolderPlaylistMerge::FileState(const QUrl&)> &state_of_unscanned, const bool enqueue, const bool enqueue_next, const bool signal);
+  void ApplyFolderMerge(const FolderScanResult &scan, const std::function<FolderPlaylistMerge::FileState(const QUrl&)> &state_of_unscanned, const bool enqueue, const bool enqueue_next, const bool signal);
 
  private Q_SLOTS:
   void TracksAboutToBeDequeued(const int begin);

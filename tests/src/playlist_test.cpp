@@ -6502,6 +6502,51 @@ TEST_F(PlaylistTest, AddFolderIgnoresDropPosition) {
 
 }
 
+TEST_F(PlaylistTest, RefreshPlacesNewFilesByTheSortedColumn) {
+
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"a.flac"_s), 100));
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"c.flac"_s), 300));
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"e.flac"_s), 200));
+  playlist_.InsertUrls(QList<QUrl>() << QUrl::fromLocalFile(dir.path()));
+  ASSERT_TRUE(WaitFor([this]() { return playlist_.rowCount() == 3; }));
+  playlist_.sort(static_cast<int>(Playlist::Column::BaseFilename), Qt::AscendingOrder);
+
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"b.flac"_s), 400));
+  playlist_.Refresh();
+  ASSERT_TRUE(WaitFor([this]() { return playlist_.rowCount() == 4; }));
+
+  EXPECT_EQ(QList<QUrl>() << FileUrl(dir.filePath(u"a.flac"_s)) << FileUrl(dir.filePath(u"b.flac"_s)) << FileUrl(dir.filePath(u"c.flac"_s)) << FileUrl(dir.filePath(u"e.flac"_s)), RowUrls(playlist_));
+
+}
+
+TEST_F(PlaylistTest, RefreshReadsTagsBeforePlacingByTitle) {
+
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  const auto create_titled = [this, &dir](const QString &name, const QString &title, const qint64 mtime) {
+    const QString path = dir.filePath(name);
+    Song song;
+    if (!CreateAudioFile(path, mtime) || !tagger_client_->ReadFileBlocking(path, song).success()) return false;
+    song.set_title(title);
+    return tagger_client_->WriteFileBlocking(path, song).success() && SetModificationTime(path, mtime);
+  };
+  ASSERT_TRUE(create_titled(u"x.flac"_s, u"Alpha"_s, 100));
+  ASSERT_TRUE(create_titled(u"y.flac"_s, u"Charlie"_s, 300));
+  ASSERT_TRUE(create_titled(u"z.flac"_s, u"Echo"_s, 200));
+  playlist_.InsertUrls(QList<QUrl>() << QUrl::fromLocalFile(dir.path()));
+  ASSERT_TRUE(WaitFor([this]() { return playlist_.rowCount() == 3 && playlist_.item_at(0)->EffectiveMetadata().title() == u"Alpha"_s && playlist_.item_at(1)->EffectiveMetadata().title() == u"Echo"_s && playlist_.item_at(2)->EffectiveMetadata().title() == u"Charlie"_s; }));
+  playlist_.sort(static_cast<int>(Playlist::Column::Title), Qt::AscendingOrder);
+
+  ASSERT_TRUE(create_titled(u"w.flac"_s, u"Bravo"_s, 400));
+  playlist_.Refresh();
+  ASSERT_TRUE(WaitFor([this]() { return playlist_.rowCount() == 4; }));
+
+  EXPECT_EQ(QList<QUrl>() << FileUrl(dir.filePath(u"x.flac"_s)) << FileUrl(dir.filePath(u"w.flac"_s)) << FileUrl(dir.filePath(u"y.flac"_s)) << FileUrl(dir.filePath(u"z.flac"_s)), RowUrls(playlist_));
+
+}
+
 TEST_F(PlaylistTest, RefreshAddsAndRemoves) {
 
   QTemporaryDir dir;
@@ -6792,12 +6837,12 @@ TEST_F(PlaylistTest, BookmarkIsNotWrittenWhenUnchanged) {
   QTemporaryDir temp_dir;
   ASSERT_TRUE(temp_dir.isValid());
   SharedPtr<Database> database = std::make_shared<Database>(nullptr, nullptr, temp_dir.filePath(u"strawberry.db"_s));
-  SharedPtr<PlaylistBackend> playlist_backend = std::make_shared<PlaylistBackend>(database, tagreader_client_, nullptr);
+  SharedPtr<PlaylistBackend> playlist_backend = std::make_shared<PlaylistBackend>(database, tagger_client_, nullptr);
   const int playlist_id = playlist_backend->CreatePlaylist(u"Bookmarked"_s, QString());
   ASSERT_NE(-1, playlist_id);
 
   {
-    Playlist playlist(nullptr, nullptr, playlist_backend, nullptr, tagreader_client_, playlist_id);
+    Playlist playlist(nullptr, nullptr, playlist_backend, nullptr, tagger_client_, playlist_id);
     WaitForRestoreFinished(&playlist);
     playlist.InsertItems(MakeStreamItems(QStringList() << u"A"_s << u"B"_s));
 
@@ -6880,7 +6925,7 @@ TEST_F(PlaylistTest, BookmarkPersistsAcrossRestore) {
   QTemporaryDir temp_dir;
   ASSERT_TRUE(temp_dir.isValid());
   SharedPtr<Database> database = std::make_shared<Database>(nullptr, nullptr, temp_dir.filePath(u"strawberry.db"_s));
-  SharedPtr<PlaylistBackend> playlist_backend = std::make_shared<PlaylistBackend>(database, tagreader_client_, nullptr);
+  SharedPtr<PlaylistBackend> playlist_backend = std::make_shared<PlaylistBackend>(database, tagger_client_, nullptr);
 
   const int playlist_id = playlist_backend->CreatePlaylist(u"Bookmarked"_s, QString());
   ASSERT_NE(-1, playlist_id);
@@ -6889,7 +6934,7 @@ TEST_F(PlaylistTest, BookmarkPersistsAcrossRestore) {
   playlist_backend->SavePlaylist(playlist_id, items_save_data, -1, nullptr);
 
   {
-    Playlist playlist(nullptr, nullptr, playlist_backend, nullptr, tagreader_client_, playlist_id);
+    Playlist playlist(nullptr, nullptr, playlist_backend, nullptr, tagger_client_, playlist_id);
     WaitForRestoreFinished(&playlist);
     ASSERT_EQ(3, playlist.rowCount());
     EXPECT_EQ(-1, playlist.bookmark_row());
@@ -6900,7 +6945,7 @@ TEST_F(PlaylistTest, BookmarkPersistsAcrossRestore) {
   }
 
   {
-    Playlist playlist(nullptr, nullptr, playlist_backend, nullptr, tagreader_client_, playlist_id);
+    Playlist playlist(nullptr, nullptr, playlist_backend, nullptr, tagger_client_, playlist_id);
     WaitForRestoreFinished(&playlist);
     ASSERT_EQ(3, playlist.rowCount());
     EXPECT_EQ(1, playlist.bookmark_row());
