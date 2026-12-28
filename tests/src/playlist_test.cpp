@@ -3232,6 +3232,51 @@ TEST_F(PlaylistTest, AddFolderIgnoresDropPosition) {
 
 }
 
+TEST_F(PlaylistTest, RefreshPlacesNewFilesByTheSortedColumn) {
+
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"a.flac"_s), 100));
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"c.flac"_s), 300));
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"e.flac"_s), 200));
+  playlist_.InsertUrls(QList<QUrl>() << QUrl::fromLocalFile(dir.path()));
+  ASSERT_TRUE(WaitFor([this]() { return playlist_.rowCount() == 3; }));
+  playlist_.sort(static_cast<int>(Playlist::Column::BaseFilename), Qt::AscendingOrder);
+
+  ASSERT_TRUE(CreateAudioFile(dir.filePath(u"b.flac"_s), 400));
+  playlist_.Refresh();
+  ASSERT_TRUE(WaitFor([this]() { return playlist_.rowCount() == 4; }));
+
+  EXPECT_EQ(QList<QUrl>() << FileUrl(dir.filePath(u"a.flac"_s)) << FileUrl(dir.filePath(u"b.flac"_s)) << FileUrl(dir.filePath(u"c.flac"_s)) << FileUrl(dir.filePath(u"e.flac"_s)), RowUrls(playlist_));
+
+}
+
+TEST_F(PlaylistTest, RefreshReadsTagsBeforePlacingByTitle) {
+
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  const auto create_titled = [this, &dir](const QString &name, const QString &title, const qint64 mtime) {
+    const QString path = dir.filePath(name);
+    Song song;
+    if (!CreateAudioFile(path, mtime) || !tagreader_client_->ReadFileBlocking(path, &song).success()) return false;
+    song.set_title(title);
+    return tagreader_client_->WriteFileBlocking(path, song).success() && SetModificationTime(path, mtime);
+  };
+  ASSERT_TRUE(create_titled(u"x.flac"_s, u"Alpha"_s, 100));
+  ASSERT_TRUE(create_titled(u"y.flac"_s, u"Charlie"_s, 300));
+  ASSERT_TRUE(create_titled(u"z.flac"_s, u"Echo"_s, 200));
+  playlist_.InsertUrls(QList<QUrl>() << QUrl::fromLocalFile(dir.path()));
+  ASSERT_TRUE(WaitFor([this]() { return playlist_.rowCount() == 3 && playlist_.item_at(0)->EffectiveMetadata().title() == u"Alpha"_s && playlist_.item_at(1)->EffectiveMetadata().title() == u"Echo"_s && playlist_.item_at(2)->EffectiveMetadata().title() == u"Charlie"_s; }));
+  playlist_.sort(static_cast<int>(Playlist::Column::Title), Qt::AscendingOrder);
+
+  ASSERT_TRUE(create_titled(u"w.flac"_s, u"Bravo"_s, 400));
+  playlist_.Refresh();
+  ASSERT_TRUE(WaitFor([this]() { return playlist_.rowCount() == 4; }));
+
+  EXPECT_EQ(QList<QUrl>() << FileUrl(dir.filePath(u"x.flac"_s)) << FileUrl(dir.filePath(u"w.flac"_s)) << FileUrl(dir.filePath(u"y.flac"_s)) << FileUrl(dir.filePath(u"z.flac"_s)), RowUrls(playlist_));
+
+}
+
 TEST_F(PlaylistTest, RefreshAddsAndRemoves) {
 
   QTemporaryDir dir;

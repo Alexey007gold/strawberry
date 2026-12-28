@@ -373,7 +373,12 @@ void PlaylistContainer::RefreshPlaylist(const int id) {
 
   if (!manager_->IsPlaylistOpen(id)) return;
 
-  manager_->playlist(id)->Refresh();
+  Playlist *playlist = manager_->playlist(id);
+  const QHeaderView *header = view()->header();
+  playlist->IgnoreSorting(true);
+  playlist->sort(header->sortIndicatorSection(), header->sortIndicatorOrder());
+  playlist->IgnoreSorting(false);
+  playlist->Refresh();
 
 }
 

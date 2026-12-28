@@ -21,6 +21,54 @@ SizeAndMtime KeyOf(const FileEntry &entry) {
   return qMakePair(entry.size, entry.mtime);
 }
 
+QList<qsizetype> LongestAscendingRun(const QList<FileEntry> &items, const Less &less) {
+  QList<qsizetype> run_ends;
+  QList<qsizetype> previous(items.size(), -1);
+  for (qsizetype i = 0; i < items.size(); ++i) {
+    const qsizetype length = std::upper_bound(run_ends.cbegin(), run_ends.cend(), i, [&items, &less](const qsizetype a, const qsizetype b) { return less(items.at(a), items.at(b)); }) - run_ends.cbegin();
+    if (length > 0) previous[i] = run_ends.at(length - 1);
+    if (length == run_ends.size()) run_ends << i;
+    else run_ends[length] = i;
+  }
+
+  QList<qsizetype> run;
+  run.reserve(run_ends.size());
+  for (qsizetype i = run_ends.isEmpty() ? -1 : run_ends.last(); i >= 0; i = previous.at(i)) {
+    run << i;
+  }
+  std::reverse(run.begin(), run.end());
+  return run;
+}
+
+struct Direction {
+  bool descending;
+  QList<qsizetype> run;
+};
+
+Direction DetectDirection(QList<FileEntry> items, const Less &less, const bool descending_on_tie) {
+  const QList<qsizetype> ascending = LongestAscendingRun(items, less);
+  std::reverse(items.begin(), items.end());
+  const QList<qsizetype> descending = LongestAscendingRun(items, less);
+  if (descending.size() > ascending.size() || (descending.size() == ascending.size() && descending_on_tie)) return { true, descending };
+  return { false, ascending };
+}
+
+QList<FileEntry> InsertByRun(const QList<FileEntry> &items, const QList<qsizetype> &run, const QList<FileEntry> &sorted_new, const Less &less) {
+  QList<FileEntry> merged;
+  merged.reserve(items.size() + sorted_new.size());
+  qsizetype copied = 0;
+  qsizetype passed_in_run = 0;
+  for (const FileEntry &entry : sorted_new) {
+    while (passed_in_run < run.size() && !less(entry, items.at(run.at(passed_in_run)))) ++passed_in_run;
+    qsizetype position = items.size();
+    if (passed_in_run < run.size()) position = passed_in_run == 0 ? 0 : run.at(passed_in_run - 1) + 1;
+    while (copied < position) merged << items.at(copied++);
+    merged << entry;
+  }
+  while (copied < items.size()) merged << items.at(copied++);
+  return merged;
+}
+
 }
 
 void SortOlderFirst(QList<FileEntry> &entries) {
@@ -38,27 +86,7 @@ void SortOlderFirst(QList<FileEntry> &entries) {
 
 }
 
-qsizetype InsertionIndex(const QList<qint64> &mtimes_in_order, const qint64 new_mtime) {
-
-  qsizetype best_older = -1;
-  qsizetype best_newer = -1;
-  for (qsizetype i = 0; i < mtimes_in_order.size(); ++i) {
-    const qint64 mtime = mtimes_in_order.at(i);
-    if (mtime <= new_mtime) {
-      if (best_older < 0 || mtime >= mtimes_in_order.at(best_older)) best_older = i;
-    }
-    else if (best_newer < 0 || mtime < mtimes_in_order.at(best_newer)) {
-      best_newer = i;
-    }
-  }
-
-  if (best_older >= 0) return best_older + 1;
-  if (best_newer >= 0) return best_newer;
-  return mtimes_in_order.size();
-
-}
-
-Result Merge(const QList<FileEntry> &existing_in_order, const QList<FileEntry> &scanned, const std::function<FileState(const QUrl&)> &state_of_unscanned) {
+Result Merge(const QList<FileEntry> &existing_in_order, const QList<FileEntry> &scanned, const std::function<FileState(const QUrl&)> &state_of_unscanned, const Less &column_less, const bool descending_on_tie) {
 
   QSet<QUrl> scanned_urls;
   scanned_urls.reserve(scanned.size());
@@ -128,16 +156,23 @@ Result Merge(const QList<FileEntry> &existing_in_order, const QList<FileEntry> &
   }
   SortOlderFirst(to_insert);
 
-  QList<qint64> mtimes;
-  mtimes.reserve(remaining.size() + to_insert.size());
-  for (const FileEntry &entry : std::as_const(remaining)) {
-    mtimes << entry.mtime;
+  const Less older = [](const FileEntry &a, const FileEntry &b) { return a.mtime < b.mtime; };
+  Less less = older;
+  Direction direction = DetectDirection(remaining, older, descending_on_tie);
+  if (column_less) {
+    const Direction column_direction = DetectDirection(remaining, column_less, descending_on_tie);
+    if (column_direction.run.size() > direction.run.size() || remaining.size() < 2) {
+      direction = column_direction;
+      less = column_less;
+      std::stable_sort(to_insert.begin(), to_insert.end(), column_less);
+    }
   }
 
+  if (direction.descending) std::reverse(remaining.begin(), remaining.end());
+  remaining = InsertByRun(remaining, direction.run, to_insert, less);
+  if (direction.descending) std::reverse(remaining.begin(), remaining.end());
+
   for (const FileEntry &entry : std::as_const(to_insert)) {
-    const qsizetype index = InsertionIndex(mtimes, entry.mtime);
-    remaining.insert(index, entry);
-    mtimes.insert(index, entry.mtime);
     result.added << entry.url;
   }
 
