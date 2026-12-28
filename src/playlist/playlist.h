@@ -550,7 +550,7 @@ class Playlist : public QAbstractListModel {
   void InsertFolders(const QStringList &folders, const bool play_now, const bool enqueue, const bool enqueue_next, const bool signal);
   bool BookmarkMatches(const PlaylistItemPtr &item) const;
   bool SaveBookmark();
-  void MoveBookmarkBeforeRemoval(const int row, const int count);
+  void MoveBookmarkBeforeRemoval(const QList<int> &rows);
   void ApplyFolderMerge(const FolderScanResult &scan, const std::function<FolderPlaylistMerge::FileState(const QUrl&)> &state_of_unscanned, const bool enqueue, const bool enqueue_next, const bool signal);
 
  private Q_SLOTS:

@@ -23,6 +23,7 @@
 
 #include <cstdlib>
 #include <algorithm>
+#include <numeric>
 #include <iterator>
 #include <utility>
 #include <memory>
@@ -1401,24 +1402,24 @@ void Playlist::RemoveMissingItem(const int row) {
 
 }
 
-void Playlist::MoveBookmarkBeforeRemoval(const int row, const int count) {
+void Playlist::MoveBookmarkBeforeRemoval(const QList<int> &rows) {
 
   if (bookmark_url_.isEmpty()) return;
 
-  bool bookmarked_item_removed = false;
-  for (int i = row; i < row + count; ++i) {
-    if (BookmarkMatches(items_.at(i))) {
-      bookmarked_item_removed = true;
-      break;
-    }
-  }
-  if (!bookmarked_item_removed) return;
+  const auto is_removed = [&rows](const int row) { return std::binary_search(rows.cbegin(), rows.cend(), row); };
+  const auto bookmarked = std::find_if(rows.cbegin(), rows.cend(), [this](const int row) { return BookmarkMatches(items_.at(row)); });
+  if (bookmarked == rows.cend()) return;
 
   for (int i = 0; i < items_.count(); ++i) {
-    if ((i < row || i >= row + count) && BookmarkMatches(items_.at(i))) return;
+    if (!is_removed(i) && BookmarkMatches(items_.at(i))) return;
   }
 
-  const int replacement_row = row + count < items_.count() ? row + count : row - 1;
+  int replacement_row = *bookmarked;
+  while (replacement_row < items_.count() && is_removed(replacement_row)) ++replacement_row;
+  if (replacement_row == items_.count()) {
+    replacement_row = *bookmarked;
+    while (replacement_row >= 0 && is_removed(replacement_row)) --replacement_row;
+  }
   if (replacement_row < 0) {
     ClearBookmark();
     return;
@@ -1504,7 +1505,7 @@ void Playlist::ScanFoldersAsync(const QStringList &folders, const QList<QUrl> &u
     done(result);
   });
   AddPendingInsert(watcher);
-  const bool needs_tags = is_sorted_ && sort_column_ != Column::DateModified;
+  const bool needs_tags = insert_uses_metadata() || (is_sorted_ && sort_column_ != Column::DateModified);
   watcher->setFuture(QtConcurrent::run(&Playlist::ScanFolders, folders, unscanned_urls, needs_tags ? tagger_client_ : SharedPtr<TaggerClient>()));
 
 }
@@ -3224,6 +3225,8 @@ PlaylistItemPtrList Playlist::RemoveRowsWithoutUndo(const QList<int> &rows) {
     return RemoveItemsWithoutUndo(rows.first(), static_cast<int>(rows.count()));
   }
 
+  MoveBookmarkBeforeRemoval(rows);
+
   // Keep the metadata of the current item if it's removed, so the next track on the same album can still be found.
   if (current_item_index_.isValid() && std::binary_search(rows.begin(), rows.end(), current_item_index_.row())) {
     removed_current_item_metadata_ = current_item_metadata();
@@ -3455,7 +3458,9 @@ PlaylistItemPtrList Playlist::RemoveItemsWithoutUndo(const int row, const int co
     return PlaylistItemPtrList();
   }
 
-  MoveBookmarkBeforeRemoval(row, count);
+  QList<int> removed_rows(count);
+  std::iota(removed_rows.begin(), removed_rows.end(), row);
+  MoveBookmarkBeforeRemoval(removed_rows);
 
   // Keep the metadata of the current item if it's removed, so the next track on the same album can still be found.
   if (current_item_index_.isValid() && current_item_index_.row() >= row && current_item_index_.row() < row + count) {

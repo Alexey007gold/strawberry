@@ -181,7 +181,7 @@ TEST_F(PlaylistBackendTest, GetAllPlaylistsReturnsFoldersAndBookmark) {
   const QUrl url = QUrl::fromLocalFile(u"/music/one/2.flac"_s);
   playlist_backend_->SavePlaylistFolders(playlist_id, folders);
   playlist_backend_->SavePlaylistBookmark(playlist_id, url, 5000, 42);
-  playlist_backend_->SetPlaylistOrder(QList<int>() << playlist_id);
+  playlist_backend_->SetPlaylistOrder(QList<int>() << playlist_id, QList<int>());
 
   const PlaylistBackend::PlaylistList playlists = playlist_backend_->GetAllOpenPlaylists();
 

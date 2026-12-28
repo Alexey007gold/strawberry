@@ -4273,11 +4273,8 @@ TEST_F(PlaylistManagerTest, FolderIsInsertedBeforeMetadataIsLoaded) {
     EXPECT_TRUE(QTest::qWaitFor([&titles, &mode]() { return titles() == mode.loaded_titles; }, 10000));
     QObject::disconnect(connection);
 
-    // The first song is always loaded, since it can be played at once.
-    ASSERT_EQ(3, inserted_titles.count());
-    EXPECT_EQ(u"C"_s, inserted_titles[0]);
-    EXPECT_EQ(mode.metadata_loaded_first, inserted_titles[1] == u"B"_s);
-    EXPECT_EQ(mode.metadata_loaded_first, inserted_titles[2] == u"A"_s);
+    const QStringList filenames = QStringList() << u"0.mp3"_s << u"1.mp3"_s << u"2.mp3"_s;
+    EXPECT_EQ(mode.metadata_loaded_first ? mode.loaded_titles : filenames, inserted_titles);
 
     ASSERT_TRUE(QTest::qWaitFor([this]() { return task_manager_->GetTasks().isEmpty(); }, 10000));
     playlist->Clear();

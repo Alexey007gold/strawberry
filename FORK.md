@@ -214,10 +214,11 @@ Not run by an agent (needs clicking in the UI). Use a scratch copy of a real fol
 
 ### Schema number collision
 
-The fork adds `data/schema/schema-32.sql`: four `ALTER TABLE playlists ADD COLUMN` statements (`folders`, `bookmark_url`, `bookmark_beginning_nanosec`, `bookmark_position_ms`). When upstream ships its own `schema-32.sql`, the two files collide on one version number. Resolve it like this:
+The fork adds one migration on top of upstream's: currently `data/schema/schema-34.sql`, four `ALTER TABLE playlists ADD COLUMN` statements (`folders`, `bookmark_url`, `bookmark_beginning_nanosec`, `bookmark_position_ms`). When upstream takes the same number, resolve it like this:
 
-1. Take upstream's `schema-32.sql` unchanged and rename ours to the next free number N (`schema-N.sql`, ending with `UPDATE schema_version SET version=N;`).
-2. Set `Database::kSchemaVersion` in `src/core/database.cpp` to N, change the `INSERT INTO schema_version` in `data/schema/schema.sql` to N, and list `schema/schema-N.sql` in `data/data.qrc`.
+1. Take upstream's file unchanged and rename ours to the next free number N (`schema-N.sql`, ending with `UPDATE schema_version SET version=N;`).
+2. Set `Database::kSchemaVersion` in `src/core/database.cpp` to N, change the `INSERT INTO schema_version` in `data/schema/schema.sql` to N, list `schema/schema-N.sql` in `data/data.qrc`, and update the version in `tests/src/database_test.cpp`.
 3. Keep the new columns in the `CREATE TABLE playlists` of `schema.sql`, together with upstream's own changes to that file.
+4. Fix the installed database by hand, with Strawberry quit and the database directory backed up: run the upstream migrations it has not seen, then set `schema_version` to N. Do not run our renamed migration on it, the columns already exist.
 
-Risk: a fork database that was already migrated reports version 32 while it lacks upstream's 32 changes, and it already has our four columns. After the merge, the updater sees version 32 and never runs upstream's `schema-32.sql` on it, and a fresh run of our renamed file would fail on the duplicate columns. The merge must therefore ship a migration for such databases that applies upstream's 32 changes and tolerates the existing columns (for example, a migration at N that applies the upstream statements and adds our columns only when `pragma_table_info('playlists')` does not list them). Do not merge without handling this, or users of the installed fork will end up with a half-migrated database.
+A database that skips step 4 reports the old fork number, so the updater would skip upstream's migration with that number and then fail on our duplicate columns.

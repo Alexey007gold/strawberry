@@ -138,7 +138,10 @@ class TestEngine : public EngineBase {
     play_offsets << offset_nanosec;
     return true;
   }
-  void Stop(const bool stop_after = false) override { Q_UNUSED(stop_after) }
+  void Stop(const bool stop_after = false) override {
+    Q_UNUSED(stop_after)
+    current_state = State::Idle;
+  }
   void Pause() override {
     if (current_state == State::Playing) current_state = State::Paused;
   }
@@ -395,6 +398,7 @@ class PlayerTest : public ::testing::Test {
     engine->current_state = EngineBase::State::Empty;
     EngineStateChanged(EngineBase::State::Empty);
     url_handler_.load_asynchronously = true;
+    playlist_manager_->current()->SetBookmark(0, static_cast<qint64>(kResumedPositionSec) * 1000);
     SavePlaybackStatus(playlist_manager_->current_id(), state, kResumedPositionSec);
     player_->PlaylistsLoaded();
     RemoveResumeSettings();
